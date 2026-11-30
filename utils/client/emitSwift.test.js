@@ -3,10 +3,13 @@ import {
 	adversarialTables,
 	coverageTables,
 	coverageTypes,
+	deprecationTables,
+	deprecationTypes,
 	spikeProfiles,
 	spikeTables,
 } from '../../test/fixtures/clientSchema.js';
 import { buildSchemaIR } from './buildSchemaIR.js';
+import { applyClientContract } from './clientContract.js';
 import { GENERATED_MARKER } from './emitSupport.js';
 import { emitSwiftPackage } from './emitSwift.js';
 
@@ -38,6 +41,7 @@ describe('emitSwiftPackage', () => {
 	it('lays out a Swift package with a user-owned manifest', () => {
 		expect(files.map((file) => [file.path, file.scaffold])).toEqual([
 			['Package.swift', true],
+			['harper-contract-manifest.json', false],
 			['Sources/HarperModels/HarperRuntime.swift', false],
 			['Sources/HarperModels/HarperSchema.swift', false],
 			['Sources/HarperModels/Models.swift', false],
@@ -46,7 +50,8 @@ describe('emitSwiftPackage', () => {
 	});
 
 	it('marks every generated source with the generator and schema hash', () => {
-		for (const file of files.filter((candidate) => !candidate.scaffold)) {
+		for (const file of files.filter((candidate) => candidate.path.endsWith('.swift'))) {
+			if (file.scaffold) continue;
 			expect(
 				file.content.startsWith(
 					`${GENERATED_MARKER} from @harperfast/schema-codegen@test (schema ${ir.schemaHash}). Do not edit.\n`,
@@ -182,5 +187,85 @@ describe('emitSwiftPackage', () => {
 		);
 		expect(schema).toContain('public static let myOrders_2 = HarperSyncProfile(name: "my-orders"');
 		expect(schema).toContain('public static let myOrders = HarperSyncProfile(name: "myOrders"');
+	});
+
+	it('emits the contract manifest beside the package, and its hash as a constant', () => {
+		const ir = buildSchemaIR({ tables: spikeTables(), syncProfiles: spikeProfiles() });
+		const client = applyClientContract(ir, {
+			app: 'com.example.shop',
+			build: '7',
+			select: { Product: ['name'] },
+		});
+		const emitted = emitSwiftPackage(client.ir, { contract: client });
+		const manifest = JSON.parse(
+			emitted.find((file) => file.path === 'harper-contract-manifest.json')?.content ?? '',
+		);
+		expect(manifest).toMatchObject({
+			app: 'com.example.shop',
+			platform: 'swift',
+			build: '7',
+			schemaHash: ir.schemaHash,
+		});
+		expect(manifest.tables.map((/** @type {any} */ table) => table.name)).toEqual(['Product']);
+		const schema = emitted.find((file) => file.path.endsWith('HarperSchema.swift'))?.content;
+		expect(schema).toContain(`public static let manifestHash = "${manifest.hash}"`);
+		expect(schema).toContain(`public static let hash = "${client.ir.schemaHash}"`);
+	});
+
+	it('generates only the selected fields, and keeps omitted ones out of _extra and PUT', () => {
+		const client = applyClientContract(
+			buildSchemaIR({ tables: spikeTables(), syncProfiles: spikeProfiles() }),
+			{ select: { Product: ['name'] } },
+		);
+		const narrowed =
+			emitSwiftPackage(client.ir).find((file) => file.path.endsWith('Models.swift'))?.content ?? '';
+		const product = narrowed.slice(narrowed.indexOf('public struct Product: '));
+		expect(product).toContain(
+			'\tpublic let id: String\n\tpublic var name: String?\n\tpublic let _version',
+		);
+		expect(product).not.toContain('var price');
+		expect(product).toContain(
+			'private static let declaredAttributes: Set<String> = ["id", "name", "price", "category"]',
+		);
+		expect(product).toContain(
+			'throw HarperEncodingError.replacementUnsupported(type: "Product", attribute: "price")',
+		);
+		expect(product).toContain('replaceable: false');
+		expect(product).toContain(
+			'public struct Patch: HarperWritable {\n\t\tpublic enum Field: String, Sendable, Hashable {\n\t\t\tcase name = "name"\n\t\t}\n\n\t\tpublic var name: String?\n',
+		);
+	});
+
+	it('marks deprecated attributes so the compiler warns where the client uses them', () => {
+		const deprecated = emitSwiftPackage(
+			buildSchemaIR({ tables: deprecationTables(), types: deprecationTypes() }),
+		).find((file) => file.path.endsWith('Models.swift'))?.content;
+		expect(deprecated).toContain(
+			'\t@available(*, deprecated, message: "renamed to \\"title\\" */ $x (sunset 2027-06-30)")\n\tpublic var name: String? {\n\t\tget { self._name }\n\t\tset { self._name = newValue }\n\t}\n\tprivate var _name: String?\n',
+		);
+		expect(deprecated).toContain(
+			'\t@available(*, deprecated)\n\tpublic var `default`: Int {\n\t\tget { self._default }\n',
+		);
+		// Read-only: a getter over a private constant.
+		expect(deprecated).toContain(
+			'\t@available(*, deprecated, message: "read _version instead")\n\tpublic var createdAt: Date { self._createdAt }\n\tprivate let _createdAt: Date\n',
+		);
+		// Generated code reads and writes the storage, never the deprecated property.
+		expect(deprecated).toContain('\t\tself._name = name\n');
+		expect(deprecated).toContain(
+			'\t\tself._name = try row.harperOptional("name", of: "Listing")\n',
+		);
+		expect(deprecated).toContain('if let value = self._name { row["name"] = value.harperValue }');
+		expect(deprecated).not.toMatch(/self\.name\b/);
+		// Insert and patch bodies, the patch's clear field, and nested types.
+		expect(deprecated).toMatch(
+			/public struct New: HarperWritable \{[\s\S]*@available\(\*, deprecated, message: "no longer used"\)\n\t\tpublic var legacyCode: String\? \{/,
+		);
+		expect(deprecated).toContain(
+			'\t\t\t@available(*, deprecated, message: "renamed to \\"title\\" */ $x (sunset 2027-06-30)")\n\t\t\tcase name = "name"\n',
+		);
+		expect(deprecated).toContain(
+			'\t@available(*, deprecated, message: "use postalCode")\n\tpublic var zip: String? {\n',
+		);
 	});
 });

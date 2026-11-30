@@ -3,6 +3,8 @@ import {
 	adversarialTables,
 	coverageTables,
 	coverageTypes,
+	deprecationTables,
+	deprecationTypes,
 	sharedChain,
 	spikeProfiles,
 	spikeTables,
@@ -729,5 +731,40 @@ describe('contract hashes', () => {
 		const changed = buildSchemaIR({ tables: coverageTables(), types });
 		expect(table(changed, 'Customer').hash).not.toBe(table(original, 'Customer').hash);
 		expect(table(changed, 'Purchase').hash).toBe(table(original, 'Purchase').hash);
+	});
+});
+
+describe('deprecation', () => {
+	it('keeps @deprecated from table and nested-type attributes, normalized to { reason, sunset }', () => {
+		const ir = buildSchemaIR({ tables: deprecationTables(), types: deprecationTypes() });
+		assertSchemaIR(ir);
+		const deprecations = Object.fromEntries(
+			ir.tables[0].attributes.map((attribute) => [attribute.name, attribute.deprecated]),
+		);
+		expect(deprecations).toEqual({
+			id: undefined,
+			title: undefined,
+			name: { reason: 'renamed to "title" */ $x', sunset: '2027-06-30' },
+			default: { reason: null, sunset: null },
+			legacyCode: { reason: 'no longer used', sunset: null },
+			createdAt: { reason: 'read _version instead', sunset: null },
+			place: undefined,
+		});
+		expect(Object.keys(ir.tables[0].attributes[0])).not.toContain('deprecated');
+		expect(ir.types[0].attributes[1].deprecated).toEqual({
+			reason: 'use postalCode',
+			sunset: null,
+		});
+	});
+
+	it('is metadata: it changes no contract hash', () => {
+		const plain = deprecationTables();
+		for (const attribute of plain[0].attributes) delete attribute.deprecated;
+		const types = deprecationTypes();
+		delete types.get('Place').attributes[1].deprecated;
+		const deprecated = buildSchemaIR({ tables: deprecationTables(), types: deprecationTypes() });
+		const undeprecated = buildSchemaIR({ tables: plain, types });
+		expect(deprecated.schemaHash).toBe(undeprecated.schemaHash);
+		expect(deprecated.tables[0].hash).toBe(undeprecated.tables[0].hash);
 	});
 });

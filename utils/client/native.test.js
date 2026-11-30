@@ -7,10 +7,13 @@ import {
 	adversarialTables,
 	coverageTables,
 	coverageTypes,
+	deprecationTables,
+	deprecationTypes,
 	spikeProfiles,
 	spikeTables,
 } from '../../test/fixtures/clientSchema.js';
 import { buildSchemaIR } from './buildSchemaIR.js';
+import { applyClientContract } from './clientContract.js';
 import { emitKotlinModule } from './emitKotlin.js';
 import { emitSwiftPackage } from './emitSwift.js';
 
@@ -29,6 +32,42 @@ const ir = buildSchemaIR({
 	syncProfiles: spikeProfiles(),
 	generator: '@harperfast/schema-codegen@native-test',
 });
+
+/**
+ * A narrowed client over the deprecation fixture: deprecated attributes in records, insert and
+ * patch bodies, the patch's clear field and a nested type, and an attribute the contract omits.
+ */
+const deprecatedClient = applyClientContract(
+	buildSchemaIR({
+		tables: [
+			...deprecationTables(),
+			{
+				...deprecationTables()[0],
+				tableName: 'Archive',
+				attributes: [...deprecationTables()[0].attributes, { name: 'secret', type: 'String' }],
+			},
+		],
+		types: deprecationTypes(),
+		generator: '@harperfast/schema-codegen@native-test',
+	}),
+	{
+		select: {
+			Listing: '*',
+			Archive: ['title', 'name', 'default', 'legacyCode', 'createdAt', 'place'],
+		},
+	},
+);
+/** Text each compiler's deprecation warnings must carry: reasons and the sunset date. */
+const DEPRECATION_WARNINGS = ['$x (sunset 2027-06-30)', 'no longer used', 'use postalCode'];
+
+/**
+ * Compiler diagnostics that report a deprecated use: the located lines, not the source excerpts.
+ * @param {string} output
+ * @returns {string[]}
+ */
+function deprecationWarnings(output) {
+	return output.split('\n').filter((line) => /^\S.*: warning: .*is deprecated/.test(line));
+}
 
 /**
  * @param {string} command
@@ -115,6 +154,43 @@ describe.runIf(swift)('generated Swift', () => {
 	}, 600_000);
 });
 
+describe.runIf(swift)('generated Swift for a narrowed client with deprecated attributes', () => {
+	it('compiles without warnings, and the compiler reports deprecation where the client uses them', () => {
+		const directory = path.join(workspace, 'swift-deprecated');
+		write(emitSwiftPackage(deprecatedClient.ir, { contract: deprecatedClient }), directory);
+		const sources = path.join(directory, 'Sources', 'HarperModels');
+		const inputs = ['HarperRuntime.swift', 'HarperSchema.swift', 'Models.swift'].map((name) =>
+			path.join(sources, name),
+		);
+		execFileSync(
+			'xcrun',
+			[
+				'swiftc',
+				'-swift-version',
+				'6',
+				'-warnings-as-errors',
+				'-parse-as-library',
+				'-typecheck',
+				...inputs,
+			],
+			{ encoding: 'utf8', stdio: 'pipe' },
+		);
+		const probe = path.join(directory, 'DeprecationProbe.swift');
+		fs.copyFileSync(new URL('DeprecationProbe.swift', harnesses), probe);
+		const checked = spawnSync(
+			'xcrun',
+			['swiftc', '-swift-version', '6', '-parse-as-library', '-typecheck', ...inputs, probe],
+			{ encoding: 'utf8' },
+		);
+		expect(checked.status, checked.stderr).toBe(0);
+		const warnings = deprecationWarnings(checked.stderr);
+		expect(warnings.length).toBeGreaterThan(0);
+		expect(warnings.filter((line) => !line.includes('DeprecationProbe.swift'))).toEqual([]);
+		for (const message of DEPRECATION_WARNINGS) expect(checked.stderr).toContain(message);
+		expect(checked.stderr).toMatch(/'default' is deprecated/);
+	}, 600_000);
+});
+
 describe.runIf(kotlin)('generated Kotlin', () => {
 	it('compiles without warnings and keeps the model contract', () => {
 		const toolchain = /** @type {{ kotlinc: string, java: string }} */ (kotlin);
@@ -141,5 +217,37 @@ describe.runIf(kotlin)('generated Kotlin', () => {
 		});
 		expect(output.stdout + output.stderr).toMatch(/^PASS \d+\r?\n$/);
 		expect(output.status).toBe(0);
+	}, 600_000);
+});
+
+describe.runIf(kotlin)('generated Kotlin for a narrowed client with deprecated attributes', () => {
+	it('compiles without warnings, and the compiler reports deprecation where the client uses them', () => {
+		const toolchain = /** @type {{ kotlinc: string, java: string }} */ (kotlin);
+		const directory = path.join(workspace, 'kotlin-deprecated');
+		write(
+			emitKotlinModule(deprecatedClient.ir, {
+				packageName: 'harper.probe',
+				contract: deprecatedClient,
+			}),
+			directory,
+		);
+		const sources = path.join(directory, 'src', 'main', 'kotlin', 'harper', 'probe');
+		const generated = fs.readdirSync(sources).map((name) => path.join(sources, name));
+		const compile = (/** @type {string[]} */ args) =>
+			spawnSync(toolchain.kotlinc, args, {
+				encoding: 'utf8',
+				shell: process.platform === 'win32',
+			});
+		const clean = compile(['-Werror', '-d', path.join(directory, 'clean'), ...generated]);
+		expect(clean.stderr, clean.stderr).not.toMatch(/(error|warning):/);
+		expect(clean.status).toBe(0);
+		const probe = path.join(directory, 'DeprecationProbe.kt');
+		fs.copyFileSync(new URL('DeprecationProbe.kt', harnesses), probe);
+		const checked = compile(['-d', path.join(directory, 'probe'), ...generated, probe]);
+		expect(checked.status, checked.stderr).toBe(0);
+		for (const message of DEPRECATION_WARNINGS) expect(checked.stderr).toContain(message);
+		const warnings = deprecationWarnings(checked.stderr);
+		expect(warnings.length).toBeGreaterThan(0);
+		expect(warnings.filter((line) => !line.includes('DeprecationProbe.kt'))).toEqual([]);
 	}, 600_000);
 });

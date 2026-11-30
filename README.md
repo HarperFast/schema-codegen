@@ -128,6 +128,7 @@ sync profiles). Turn it on with any of these options:
 | `kotlin`        | —               | Directory of the Kotlin module to generate.                                                                                                                                                             |
 | `kotlinPackage` | `harper.models` | The Kotlin package.                                                                                                                                                                                     |
 | `syncProfiles`  | —               | Path to a `sync.yaml` describing sync profiles; edits regenerate without a restart.                                                                                                                     |
+| `contract`      | —               | Path to a `harper-contract.yaml` that narrows the generated models to the fields the app uses (see [Client contracts](#client-contracts)); edits regenerate without a restart.                          |
 
 ```yaml
 '@harperfast/schema-codegen':
@@ -197,6 +198,60 @@ The generated Swift package needs Swift 5.9 (iOS 13, macOS 10.15); the Kotlin mo
 and needs Android API 26 (or core library desugaring) for `java.time`. `Package.swift` and
 `build.gradle.kts` are created once and then left to you; the sources are regenerated.
 
+### Client contracts
+
+Every generated package carries a contract manifest, `harper-contract-manifest.json`, at its root: the app
+id, platform, build, generator and schema hash, and, per table, the fields the client reads, the
+fields it can filter and sort on (indexed), and the fields it can write, each read field with its IR
+type. Its `hash` is exposed as `HarperSchema.manifestHash` (Swift) and `HarperSchema.MANIFEST_HASH`
+(Kotlin), so the app can tell the server exactly which fields it depends on.
+
+Without a contract file the client depends on every field of every generated table, resolved into
+an explicit list when it is generated: a field the server adds later is not part of a build already
+shipped. A `harper-contract.yaml` narrows that selection:
+
+```yaml
+app: com.example.shop # recorded in the manifest
+build: '1.4.0 (212)' # optional, quoted; --build on the CLI overrides it
+select:
+  Product: [title, price] # only these fields
+  Order: '*' # every field the table has when the client is generated
+  analytics.Event: [kind] # database.Table outside the default database, or when a name is ambiguous
+```
+
+Tables not listed are not generated; leave `select` out to select everything (an empty `select`
+is an error). Models, `New` and `Patch` bodies then hold only the selected fields, plus the primary
+key and the attributes a selected `@computed` attribute is computed from — nothing else, so a
+change to a sync profile on the server never adds or removes a field. Attributes the contract
+leaves out are dropped when decoding and never sent back. Because the client never holds them:
+
+- a table that omits a writable attribute cannot be replaced in full (`encodeUpsertRow` throws), so
+  write it with a patch;
+- a field whose value embeds such a narrowed table (directly, in a list or in a nested type) is
+  read-only on the client, with a warning, since writing it would erase the embedded record's
+  omitted fields. Select the embedded table with `'*'` to write it.
+
+A sync profile covering a table the contract does not select is left out, with a warning. Selecting
+an unknown table or field, a relationship, or a field that embeds a table the contract does not
+select is an error, and nothing is regenerated.
+
+The manifest hash is the SHA-256 of the canonical JSON (keys sorted) of the manifest's
+`{ manifestVersion, irVersion, tables, types }`. It stays the same across regenerations while
+nothing the client selected changes, and does not depend on the app, platform or build, so builds
+that depend on the same fields share it. A field the server adds to a table listed field by field,
+or to a table the contract does not select, leaves it unchanged. Tables selected with `'*'` and
+nested types are selected whole, so a field added to one of them is part of the next generation
+and changes the hash.
+
+### Deprecated fields
+
+An attribute declared `@deprecated(reason: "...")` (with an optional `sunset` date) is annotated in
+every output: Swift `@available(*, deprecated, message:)`, Kotlin `@Deprecated(...)`, and a
+TypeScript `/** @deprecated */` doc comment, so the compiler warns wherever the app reads or writes
+it. The generated code itself compiles without warnings. Initializer and `copy` arguments carry no
+annotation, so passing a deprecated field there does not warn. Deprecation does not change any
+schema or manifest hash.
+
 ### Sync profiles
 
 A `sync.yaml` declares which tables replicate to devices, scoped to the rows each device may see:
@@ -240,6 +295,9 @@ The `schema-codegen` command generates client packages from an IR file, without 
 ```bash
 npx @harperfast/schema-codegen generate-client --ir client/harper-schema.json --swift ios/HarperModels --kotlin android/harper-models --kotlin-package com.example.harper
 ```
+
+Add `--contract harper-contract.yaml` to narrow the packages, and `--build <id>` to record the
+build in their manifests.
 
 ```bash
 npx @harperfast/schema-codegen diff previous-schema.json client/harper-schema.json --fail-on read,write

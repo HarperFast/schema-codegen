@@ -182,4 +182,27 @@ describe('generateInterface', () => {
 		);
 		expect(result).not.toContain('metrics-github_Repository');
 	});
+
+	it('marks deprecated attributes with a @deprecated tag the reason cannot break out of', () => {
+		const table = {
+			tableName: 'Listings',
+			attributes: [
+				{ name: 'id', type: 'ID', isPrimaryKey: true },
+				{
+					name: 'name',
+					type: 'String',
+					deprecated: { reason: 'renamed to title */ oops\nsecond line', sunset: '2027-06-30' },
+				},
+				{ name: 'code', type: 'String', deprecated: true },
+				{ name: 'title', type: 'String' },
+			],
+		};
+		const result = generateInterface(table);
+		expect(result).toContain(
+			'\t/** @deprecated renamed to title * / oops second line (sunset 2027-06-30) */\n\tname?: string;\n',
+		);
+		expect(result).toContain('\t/** @deprecated */\n\tcode?: string;\n');
+		expect(result).toContain('\tid: string;\n\t/** @deprecated');
+		expect(result).toContain('\ttitle?: string;\n');
+	});
 });

@@ -1,6 +1,20 @@
-/** @import { IRAttribute, IRNestedAttribute, IRObjectType, IRProfile, IRTable, IRType, SchemaIR } from './irTypes.js' */
-/** @import { EmittedFile } from './emitSwift.js' */
-import { commentLines, generatedHeader, kotlinString, readRuntimeSource } from './emitSupport.js';
+/** @import { IRAttribute, IRDeprecation, IRNestedAttribute, IRObjectType, IRProfile, IRTable, IRType, SchemaIR } from './irTypes.js' */
+/** @import { ContractOptions, EmittedFile } from './emitSwift.js' */
+/** @import { ContractManifest } from './contractManifest.js' */
+import { deprecationText } from '../deprecation.js';
+import {
+	buildContractManifest,
+	MANIFEST_FILE,
+	serializeContractManifest,
+} from './contractManifest.js';
+import {
+	commentLines,
+	declaredAttributeNames,
+	generatedHeader,
+	kotlinString,
+	readRuntimeSource,
+	replacementBlocker,
+} from './emitSupport.js';
 import {
 	allocateMemberNames,
 	createNameAllocator,
@@ -61,8 +75,10 @@ const FIELD_ENTRY_RESERVED = [
 ];
 const GENERATED_LOCALS = ['field', 'it', 'other', 'result', 'row', 'version'];
 const PACKAGE_SEGMENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// DEPRECATION: generated members read the schema's deprecated attributes; only the client's own
+// uses of them should warn.
 const FILE_SUPPRESSIONS =
-	'@file:Suppress("PropertyName", "ObjectPropertyName", "ConstructorParameterNaming", "EnumEntryName", "ClassName", "RedundantVisibilityModifier", "RemoveRedundantQualifierName", "unused")\n';
+	'@file:Suppress("PropertyName", "ObjectPropertyName", "ConstructorParameterNaming", "EnumEntryName", "ClassName", "RedundantVisibilityModifier", "RemoveRedundantQualifierName", "DEPRECATION", "unused")\n';
 
 /**
  * @typedef {Object} KotlinContext
@@ -73,12 +89,13 @@ const FILE_SUPPRESSIONS =
  */
 
 /**
- * Renders a Kotlin/JVM module (build script, runtime, schema and models) from a schema IR.
- * @param {SchemaIR} ir
- * @param {{ packageName?: string }} [options]
+ * Renders a Kotlin/JVM module (build script, runtime, schema, models and the client's contract
+ * manifest) from a schema IR.
+ * @param {SchemaIR} ir the IR to generate, narrowed by the client's contract when it has one
+ * @param {{ packageName?: string, contract?: ContractOptions }} [options]
  * @returns {EmittedFile[]}
  */
-export function emitKotlinModule(ir, { packageName = 'harper.models' } = {}) {
+export function emitKotlinModule(ir, { packageName = 'harper.models', contract = {} } = {}) {
 	assertSchemaIR(ir);
 	const segments = packageName.split('.');
 	if (!segments.every((segment) => PACKAGE_SEGMENT.test(segment))) {
@@ -98,12 +115,14 @@ export function emitKotlinModule(ir, { packageName = 'harper.models' } = {}) {
 		/^package harper\.models\n/,
 		packageLine,
 	);
+	const manifest = buildContractManifest(ir, { ...contract, platform: 'kotlin' });
 	return [
 		{ path: 'build.gradle.kts', content: buildScript(), scaffold: true },
+		{ path: MANIFEST_FILE, content: serializeContractManifest(manifest), scaffold: false },
 		{ path: `${directory}/HarperRuntime.kt`, content: header + runtime, scaffold: false },
 		{
 			path: `${directory}/HarperSchema.kt`,
-			content: header + packageLine + schemaSource(ir),
+			content: header + packageLine + schemaSource(ir, manifest),
 			scaffold: false,
 		},
 		{
@@ -252,7 +271,19 @@ function kdoc(lines, indent) {
  * @property {boolean} optional
  * @property {string} converter
  * @property {boolean} bytes holds byte arrays itself, directly or in lists
+ * @property {IRDeprecation} [deprecated]
  */
+
+/**
+ * @param {IRDeprecation | undefined} deprecation
+ * @param {string} indent
+ * @returns {string} a `@Deprecated` annotation line, or nothing
+ */
+function deprecatedAnnotation(deprecation, indent) {
+	if (!deprecation) return '';
+	const message = deprecationText(deprecation) || 'Deprecated in the schema';
+	return `${indent}@Deprecated(${kotlinString(message)})\n`;
+}
 
 /**
  * @param {IRAttribute | IRNestedAttribute} attribute
@@ -270,6 +301,7 @@ function propertyOf(attribute, identifier, context, optional) {
 		optional,
 		converter: converterOf(attribute.type, context),
 		bytes: holdsBytes(attribute.type),
+		deprecated: attribute.deprecated,
 	};
 }
 
@@ -292,7 +324,7 @@ function constructorParameters(properties, indent) {
 	return properties
 		.map(
 			(property) =>
-				`${indent}public val ${property.name}: ${property.type}${property.optional ? ' = null' : ''},\n`,
+				`${deprecatedAnnotation(property.deprecated, indent)}${indent}public val ${property.name}: ${property.type}${property.optional ? ' = null' : ''},\n`,
 		)
 		.join('');
 }
@@ -390,10 +422,7 @@ function tableModel(table, context) {
 		),
 	);
 	const recordByName = new Map(record.map((property) => [property.raw, property]));
-	const declared = [
-		...table.attributes.map((attribute) => attribute.name),
-		...table.relations.map((relation) => relation.name),
-	];
+	const declared = declaredAttributeNames(table);
 	const sealed = table.storage.extraColumn === null;
 	const typeLabel = kotlinString(className);
 	const extras = sealed
@@ -431,6 +460,7 @@ function tableModel(table, context) {
 		if (attribute.computed?.from)
 			lines.push(...commentLines(`Computed on the client from \`${attribute.computed.from}\`.`));
 		source += kdoc(lines, '\t');
+		source += deprecatedAnnotation(property.deprecated, '\t');
 		source += `\tpublic val ${property.name}: ${property.type}${property.optional ? ' = null' : ''},\n`;
 	}
 	source += '\toverride val _version: Double? = null,\n';
@@ -442,7 +472,7 @@ function tableModel(table, context) {
 	source += encodeStatements(record, className, '\t\t');
 	source += '\t}\n\n';
 	if (table.projections.upsert === null) {
-		source += `\toverride fun encodeUpsertRow(): HarperRow =\n\t\tthrow HarperEncodingError.ReplacementUnsupported(${typeLabel}, ${kotlinString(table.projections.unwritable[0])})\n`;
+		source += `\toverride fun encodeUpsertRow(): HarperRow =\n\t\tthrow HarperEncodingError.ReplacementUnsupported(${typeLabel}, ${kotlinString(replacementBlocker(table))})\n`;
 	} else {
 		const upsert = table.projections.upsert.map(
 			(field) => /** @type {KotlinProperty} */ (recordByName.get(field.name)),
@@ -516,6 +546,7 @@ function tableModel(table, context) {
 				const entry = escapeKotlinEnumEntry(
 					/** @type {string} */ (entryNames.get(identifierOf(raw))),
 				);
+				source += deprecatedAnnotation(attributesByName.get(raw)?.deprecated, '\t\t\t');
 				source += `\t\t\t${entry}(${kotlinString(raw)}),\n`;
 			}
 			source += '\t\t}\n\n';
@@ -587,6 +618,7 @@ function objectModel(type, context) {
 	type.attributes.forEach((attribute, index) => {
 		source += kdoc(commentLines(attribute.description), '\t');
 		const property = properties[index];
+		source += deprecatedAnnotation(property.deprecated, '\t');
 		source += `\tpublic val ${property.name}: ${property.type}${property.optional ? ' = null' : ''},\n`;
 	});
 	source += '\tpublic val _extra: Map<String, HarperValue> = emptyMap(),\n';
@@ -661,9 +693,10 @@ function tableSchemaLiteral(table) {
 
 /**
  * @param {SchemaIR} ir
+ * @param {ContractManifest} manifest
  * @returns {string}
  */
-function schemaSource(ir) {
+function schemaSource(ir, manifest) {
 	const profileNames = allocateMemberNames(
 		ir.profiles.map((profile) => profile.name),
 		reservedProfileNames(ir),
@@ -679,6 +712,8 @@ function schemaSource(ir) {
 	source += `\tpublic const val IR_VERSION: Int = ${ir.irVersion}\n\n`;
 	source += '\t/** The wire and storage contract hash of every table below. */\n';
 	source += `\tpublic const val SCHEMA_HASH: String = ${kotlinString(ir.schemaHash)}\n\n`;
+	source += `\t/** The hash of this client's contract manifest (\`${MANIFEST_FILE}\`): the fields it reads, filters on and writes. */\n`;
+	source += `\tpublic const val MANIFEST_HASH: String = ${kotlinString(manifest.hash)}\n\n`;
 	source += `\tpublic val tables: List<HarperTable<out HarperRecord>> = ${ir.tables.length > 0 ? `listOf(${ir.tables.map((table) => table.typeName).join(', ')})` : 'emptyList()'}\n\n`;
 	source += '\t/** The valid sync profiles from `sync.yaml`. */\n';
 	source += `\tpublic val profiles: List<HarperSyncProfile> = ${ir.profiles.length > 0 ? `listOf(${ir.profiles.map((profile) => `HarperProfiles.${constantOf(profile)}`).join(', ')})` : 'emptyList()'}\n\n`;

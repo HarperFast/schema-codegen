@@ -35,6 +35,7 @@ export async function handleApplication(scope) {
 		swiftModule: /** @type {string | undefined} */ (option('swiftModule')),
 		kotlin: /** @type {string | undefined} */ (option('kotlin')),
 		kotlinPackage: /** @type {string | undefined} */ (option('kotlinPackage')),
+		contract: /** @type {string | undefined} */ (option('contract')),
 	};
 	const options = {
 		module: /** @type {string | undefined} */ (option('module')),
@@ -73,14 +74,15 @@ export async function handleApplication(scope) {
 		}
 	}, INITIAL_DELAY_MS);
 
-	if (shouldWatch && client.syncProfiles && hasClientOutputs(client)) {
+	for (const file of [client.syncProfiles, client.contract]) {
+		if (!shouldWatch || !file || !hasClientOutputs(client)) continue;
 		try {
-			/** @type {any} */ (scope).handleEntry({ files: client.syncProfiles }, () => {
+			/** @type {any} */ (scope).handleEntry({ files: file }, () => {
 				if (started) scheduler.schedule();
 			});
 		} catch (error) {
 			scope.logger.warn?.(
-				`@harperfast/schema-codegen cannot watch ${client.syncProfiles}; edits apply on the next schema change: ${/** @type {Error} */ (error)?.message}`,
+				`@harperfast/schema-codegen cannot watch ${file}; edits apply on the next schema change: ${/** @type {Error} */ (error)?.message}`,
 			);
 		}
 	}

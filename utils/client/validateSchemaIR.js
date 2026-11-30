@@ -128,6 +128,7 @@ export function assertSchemaIR(ir) {
 				}
 				if (!SERVER_MANAGED.has(attribute.serverManaged))
 					fail(`${at}.serverManaged`, 'unknown value');
+				checkDeprecation(fail, `${at}.deprecated`, attribute.deprecated);
 				if (
 					attribute.computed !== null &&
 					!(
@@ -142,6 +143,22 @@ export function assertSchemaIR(ir) {
 		);
 		if (table.primaryKey !== null && !names.has(table.primaryKey))
 			fail(`${path}.primaryKey`, 'is not an attribute');
+		if (table.omitted !== undefined) {
+			if (!Array.isArray(table.omitted)) fail(`${path}.omitted`, 'expected an array');
+			const omitted = new Set();
+			table.omitted.forEach((/** @type {any} */ attribute, /** @type {number} */ omittedIndex) => {
+				const at = `${path}.omitted[${omittedIndex}]`;
+				if (
+					!isObject(attribute) ||
+					!isName(attribute.name) ||
+					typeof attribute.readOnly !== 'boolean'
+				)
+					fail(at, 'expected { name, readOnly }');
+				if (names.has(attribute.name) || omitted.has(attribute.name))
+					fail(at, `"${attribute.name}" is also an attribute or listed twice`);
+				omitted.add(attribute.name);
+			});
+		}
 		if (!Array.isArray(table.relations)) fail(`${path}.relations`, 'expected an array');
 		table.relations.forEach((/** @type {any} */ relation, /** @type {number} */ relationIndex) => {
 			const at = `${path}.relations[${relationIndex}]`;
@@ -157,6 +174,8 @@ export function assertSchemaIR(ir) {
 				fail(at, 'expected a named relation with a cardinality and a target');
 			}
 			if (names.has(relation.name)) fail(at, `"${relation.name}" is also a stored attribute`);
+			if (table.omitted?.some((/** @type {any} */ attribute) => attribute.name === relation.name))
+				fail(at, `"${relation.name}" is also an omitted attribute`);
 		});
 		const projections = table.projections;
 		if (!isObject(projections)) fail(`${path}.projections`, 'expected an object');
@@ -170,8 +189,14 @@ export function assertSchemaIR(ir) {
 		const patchNames = new Set(projections.patch.map((/** @type {any} */ field) => field.name));
 		checkNames(fail, `${path}.projections.clearable`, projections.clearable, patchNames);
 		checkNames(fail, `${path}.projections.unwritable`, projections.unwritable, names);
-		if ((projections.upsert === null) !== projections.unwritable.length > 0) {
-			fail(`${path}.projections.upsert`, 'must be null exactly when an attribute is unwritable');
+		const omitsWritable = (table.omitted ?? []).some(
+			(/** @type {any} */ attribute) => !attribute.readOnly,
+		);
+		if ((projections.upsert === null) !== (projections.unwritable.length > 0 || omitsWritable)) {
+			fail(
+				`${path}.projections.upsert`,
+				'must be null exactly when an attribute is unwritable or a writable attribute is omitted',
+			);
 		}
 		const storage = table.storage;
 		if (!isObject(storage) || typeof storage.versionColumn !== 'string')
@@ -217,6 +242,7 @@ export function assertSchemaIR(ir) {
 				names.add(attribute.name);
 				checkType(`${at}.type`, attribute.type);
 				if (typeof attribute.nullable !== 'boolean') fail(`${at}.nullable`, 'expected a boolean');
+				checkDeprecation(fail, `${at}.deprecated`, attribute.deprecated);
 			},
 		);
 	});
@@ -315,7 +341,11 @@ function checkScope(fail, path, scope, table) {
 					(/** @type {any} */ candidate) => candidate.name === condition.attribute,
 				)
 			: undefined;
-		if (!attribute || attribute.type.kind !== 'scalar')
+		// A narrowed table may omit a scope attribute: the server filters by it, the client never does.
+		const omitted = (table.omitted ?? []).some(
+			(/** @type {any} */ candidate) => candidate.name === condition?.attribute,
+		);
+		if (!omitted && (!attribute || attribute.type.kind !== 'scalar'))
 			fail(at, 'expected a scalar attribute of the table');
 		if (scoped.has(condition.attribute)) fail(at, `"${condition.attribute}" is scoped twice`);
 		scoped.add(condition.attribute);
@@ -333,6 +363,22 @@ function checkScope(fail, path, scope, table) {
 			fail(at, 'expected an equals condition on a literal, claim or user field, or an in list');
 		}
 	});
+}
+
+/**
+ * @param {(path: string, problem: string) => never} fail
+ * @param {string} path
+ * @param {unknown} deprecated
+ */
+function checkDeprecation(fail, path, deprecated) {
+	if (deprecated === undefined) return;
+	if (
+		!isObject(deprecated) ||
+		!isStringOrNull(deprecated.reason) ||
+		!isStringOrNull(deprecated.sunset)
+	) {
+		fail(path, 'expected { reason, sunset } with strings or nulls');
+	}
 }
 
 /**

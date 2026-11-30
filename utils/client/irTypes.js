@@ -18,12 +18,18 @@
  * @property {{ from: string | null, version: string | null } | null} computed
  * @property {boolean} readOnly server-managed or computed
  * @property {string} [description]
+ * @property {IRDeprecation} [deprecated] present only on deprecated attributes; not hashed
+ *
+ * @typedef {{ reason: string | null, sunset: string | null }} IRDeprecation
  *
  * @typedef {Object} IRNestedAttribute
  * @property {string} name
  * @property {IRType} type
  * @property {boolean} nullable
  * @property {string} [description]
+ * @property {IRDeprecation} [deprecated]
+ *
+ * @typedef {{ name: string, readOnly: boolean }} IROmittedAttribute
  *
  * @typedef {Object} IRRelation
  * @property {string} name
@@ -40,7 +46,8 @@
  * @property {IRProjectionField[] | null} upsert null when a full replacement is unsafe
  * @property {IRProjectionField[]} patch
  * @property {string[]} clearable patch attributes that may be set to null
- * @property {string[]} unwritable attributes kept out of every write because they have no client write contract (Blob)
+ * @property {string[]} unwritable attributes kept out of every write because they have no client
+ *   write contract: they hold a Blob, or embed a table the client contract narrows
  * @property {IRProjectionField[]} query
  *
  * @typedef {'TEXT' | 'INTEGER' | 'REAL' | 'BLOB'} IRAffinity
@@ -60,6 +67,9 @@
  * @property {string[]} profiles
  * @property {string} [description]
  * @property {IRAttribute[]} attributes stored attributes, in schema order
+ * @property {IROmittedAttribute[]} [omitted] stored attributes a client contract leaves out, in
+ *   schema order; present only on narrowed tables. Clients drop them on decode and never send
+ *   them, and a table omitting a writable attribute cannot be replaced in full.
  * @property {IRRelation[]} relations
  * @property {IRProjections} projections
  * @property {IRStorage} storage

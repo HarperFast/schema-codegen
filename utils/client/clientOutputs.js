@@ -1,8 +1,11 @@
 /** @import { SchemaIR } from './irTypes.js' */
+/** @import { ClientContract } from './clientContract.js' */
 /** @import { StagedFile } from '../writeIfChanged.js' */
 import fs from 'node:fs';
 import path from 'node:path';
 import { commitStaged, discardStaged, readIfExists, stageFile } from '../writeIfChanged.js';
+import { applyClientContract } from './clientContract.js';
+import { isGeneratedManifest, MANIFEST_FILE } from './contractManifest.js';
 import { GENERATED_MARKER } from './emitSupport.js';
 import { emitKotlinModule } from './emitKotlin.js';
 import { emitSwiftPackage } from './emitSwift.js';
@@ -19,6 +22,7 @@ const ROOT_BUILD_DIRECTORIES = new Set(['build', 'node_modules']);
  * @property {string} [swiftModule]
  * @property {string} [kotlin] the Kotlin module directory
  * @property {string} [kotlinPackage]
+ * @property {string} [contract] the client contract file (`harper-contract.yaml`)
  */
 
 /**
@@ -27,6 +31,7 @@ const ROOT_BUILD_DIRECTORIES = new Set(['build', 'node_modules']);
  * @property {string} content
  * @property {boolean} scaffold written only when absent
  * @property {'swift' | 'kotlin' | 'ir'} target
+ * @property {boolean} [manifest] the contract manifest: never written over a file it did not generate
  */
 
 /**
@@ -39,34 +44,43 @@ export function serializeSchemaIR(ir) {
 
 /**
  * Renders every requested output in memory, the IR file last: it is the baseline the next run
- * diffs against, so it must never be published ahead of the sources generated from it.
+ * diffs against, so it must never be published ahead of the sources generated from it. The IR
+ * file always describes the whole schema; the packages are generated from the client contract's
+ * view of it.
  * @param {SchemaIR} ir
  * @param {ClientOutputOptions} options
+ * @param {ClientContract} [client] from `applyClientContract`; by default every field of every table
  * @returns {ClientOutput[]}
  */
-export function renderClientOutputs(ir, options) {
+export function renderClientOutputs(ir, options, client = applyClientContract(ir, undefined)) {
 	const base = options.baseDirectory ?? '';
+	const contract = { app: client.app, build: client.build, schemaHash: client.schemaHash };
 	/** @type {ClientOutput[]} */
 	const outputs = [];
 	if (options.swift) {
 		const directory = path.resolve(base, options.swift);
-		for (const file of emitSwiftPackage(ir, { module: options.swiftModule })) {
+		for (const file of emitSwiftPackage(client.ir, { module: options.swiftModule, contract })) {
 			outputs.push({
 				path: path.join(directory, ...file.path.split('/')),
 				content: file.content,
 				scaffold: file.scaffold,
 				target: 'swift',
+				...(file.path === MANIFEST_FILE ? { manifest: true } : {}),
 			});
 		}
 	}
 	if (options.kotlin) {
 		const directory = path.resolve(base, options.kotlin);
-		for (const file of emitKotlinModule(ir, { packageName: options.kotlinPackage })) {
+		for (const file of emitKotlinModule(client.ir, {
+			packageName: options.kotlinPackage,
+			contract,
+		})) {
 			outputs.push({
 				path: path.join(directory, ...file.path.split('/')),
 				content: file.content,
 				scaffold: file.scaffold,
 				target: 'kotlin',
+				...(file.path === MANIFEST_FILE ? { manifest: true } : {}),
 			});
 		}
 	}
@@ -95,6 +109,11 @@ export function publishClientOutputs(outputs) {
 		for (const output of outputs) {
 			const previous = readIfExists(output.path);
 			if (output.scaffold ? previous !== undefined : previous === output.content) continue;
+			if (output.manifest && previous !== undefined && !isGeneratedManifest(previous)) {
+				throw new Error(
+					`${output.path} exists and is not a generated contract manifest; move it so the manifest can be written there`,
+				);
+			}
 			fs.mkdirSync(path.dirname(output.path), { recursive: true });
 			pending.push({ output, staged: stageFile(output.path, output.content), previous });
 		}

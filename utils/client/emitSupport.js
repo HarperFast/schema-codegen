@@ -13,6 +13,36 @@ export function generatedHeader(ir) {
 }
 
 /**
+ * The attribute an `encodeUpsertRow` that cannot replace the table in full names: the first
+ * Blob-bearing writable attribute, or the first writable attribute the client contract omits.
+ * @param {IRTable} table
+ * @returns {string}
+ */
+export function replacementBlocker(table) {
+	return (
+		/** @type {string} */ (
+			table.projections.unwritable[0] ??
+			table.omitted?.find((attribute) => !attribute.readOnly)?.name
+		)
+	);
+}
+
+/**
+ * The attribute names a model keeps out of `_extra`, decoding and encoding: its stored attributes,
+ * its relations, and the attributes its client contract omits, which the client must neither keep
+ * nor send back.
+ * @param {IRTable} table
+ * @returns {string[]}
+ */
+export function declaredAttributeNames(table) {
+	return [
+		...table.attributes.map((attribute) => attribute.name),
+		...table.relations.map((relation) => relation.name),
+		...(table.omitted ?? []).map((attribute) => attribute.name),
+	];
+}
+
+/**
  * @param {string} fileName a file in ./runtime
  * @returns {string} with LF line endings, whatever the checkout used, so output is identical on every platform
  */

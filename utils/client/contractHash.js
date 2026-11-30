@@ -158,6 +158,14 @@ function recordShape(table, reference) {
 			serverManaged: attribute.serverManaged,
 			computed: attribute.computed,
 		})),
+		// Only narrowed tables carry it, so every other table hashes as it always has.
+		omitted:
+			table.omitted && table.omitted.length > 0
+				? sortedByName(table.omitted).map((attribute) => ({
+						name: attribute.name,
+						readOnly: attribute.readOnly,
+					}))
+				: undefined,
 		relations: sortedByName(table.relations).map((relation) => ({
 			name: relation.name,
 			cardinality: relation.cardinality,

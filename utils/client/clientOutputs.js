@@ -1,8 +1,10 @@
 /** @import { SchemaIR } from './irTypes.js' */
+/** @import { ClientContract } from './clientContract.js' */
 /** @import { StagedFile } from '../writeIfChanged.js' */
 import fs from 'node:fs';
 import path from 'node:path';
 import { commitStaged, discardStaged, readIfExists, stageFile } from '../writeIfChanged.js';
+import { applyClientContract } from './clientContract.js';
 import { GENERATED_MARKER } from './emitSupport.js';
 import { emitKotlinModule } from './emitKotlin.js';
 import { emitSwiftPackage } from './emitSwift.js';
@@ -19,6 +21,7 @@ const ROOT_BUILD_DIRECTORIES = new Set(['build', 'node_modules']);
  * @property {string} [swiftModule]
  * @property {string} [kotlin] the Kotlin module directory
  * @property {string} [kotlinPackage]
+ * @property {string} [contract] the client contract file (`harper-contract.yaml`)
  */
 
 /**
@@ -39,18 +42,22 @@ export function serializeSchemaIR(ir) {
 
 /**
  * Renders every requested output in memory, the IR file last: it is the baseline the next run
- * diffs against, so it must never be published ahead of the sources generated from it.
+ * diffs against, so it must never be published ahead of the sources generated from it. The IR
+ * file always describes the whole schema; the packages are generated from the client contract's
+ * view of it.
  * @param {SchemaIR} ir
  * @param {ClientOutputOptions} options
+ * @param {ClientContract} [client] from `applyClientContract`; by default every field of every table
  * @returns {ClientOutput[]}
  */
-export function renderClientOutputs(ir, options) {
+export function renderClientOutputs(ir, options, client = applyClientContract(ir, undefined)) {
 	const base = options.baseDirectory ?? '';
+	const contract = { app: client.app, build: client.build, schemaHash: client.schemaHash };
 	/** @type {ClientOutput[]} */
 	const outputs = [];
 	if (options.swift) {
 		const directory = path.resolve(base, options.swift);
-		for (const file of emitSwiftPackage(ir, { module: options.swiftModule })) {
+		for (const file of emitSwiftPackage(client.ir, { module: options.swiftModule, contract })) {
 			outputs.push({
 				path: path.join(directory, ...file.path.split('/')),
 				content: file.content,
@@ -61,7 +68,10 @@ export function renderClientOutputs(ir, options) {
 	}
 	if (options.kotlin) {
 		const directory = path.resolve(base, options.kotlin);
-		for (const file of emitKotlinModule(ir, { packageName: options.kotlinPackage })) {
+		for (const file of emitKotlinModule(client.ir, {
+			packageName: options.kotlinPackage,
+			contract,
+		})) {
 			outputs.push({
 				path: path.join(directory, ...file.path.split('/')),
 				content: file.content,

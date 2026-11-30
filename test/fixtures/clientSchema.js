@@ -260,3 +260,56 @@ export function spikeProfiles() {
 		},
 	};
 }
+
+/**
+ * A table whose attributes carry `@deprecated` the way Harper keeps it on `Table.attributes`
+ * (`attribute.deprecated = { reason, sunset }`), plus the looser forms codegen accepts.
+ * @returns {any[]}
+ */
+export function deprecationTables() {
+	return [
+		{
+			tableName: 'Listing',
+			databaseName: 'data',
+			primaryKey: 'id',
+			attributes: [
+				{ name: 'id', type: 'ID', isPrimaryKey: true },
+				{ name: 'title', type: 'String' },
+				{
+					name: 'name',
+					type: 'String',
+					deprecated: { reason: 'renamed to "title" */ $x', sunset: '2027-06-30' },
+				},
+				{ name: 'default', type: 'Int', nullable: false, deprecated: true },
+				{
+					name: 'legacyCode',
+					type: 'String',
+					indexed: {},
+					deprecated: { reason: 'no longer used' },
+				},
+				{
+					name: 'createdAt',
+					type: 'Date',
+					assignCreatedTime: true,
+					deprecated: { reason: 'read _version instead' },
+				},
+				{ name: 'place', type: 'Place' },
+			],
+		},
+	];
+}
+
+/** The type registry for `deprecationTables`. */
+export function deprecationTypes() {
+	return new Map([
+		[
+			'Place',
+			{
+				attributes: [
+					{ name: 'city', type: 'String' },
+					{ name: 'zip', type: 'String', deprecated: { reason: 'use postalCode' } },
+				],
+			},
+		],
+	]);
+}

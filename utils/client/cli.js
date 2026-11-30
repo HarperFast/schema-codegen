@@ -6,6 +6,7 @@ import {
 	publishClientOutputs,
 	renderClientOutputs,
 } from './clientOutputs.js';
+import { applyClientContract, loadClientContractFile } from './clientContract.js';
 import { diffSchemaIR } from './diffSchemaIR.js';
 import { GENERATOR } from './generator.js';
 import { assertSchemaIR } from './validateSchemaIR.js';
@@ -13,9 +14,11 @@ import { assertSchemaIR } from './validateSchemaIR.js';
 const USAGE = `Usage:
   schema-codegen generate-client --ir <file> [--swift <dir>] [--swift-module <name>]
                                  [--kotlin <dir>] [--kotlin-package <name>]
+                                 [--contract <harper-contract.yaml>] [--build <id>]
   schema-codegen diff <from-ir> <to-ir> [--json] [--fail-on read,write,storage]
 
-generate-client  Writes a Swift package and/or Kotlin module from a schema IR file.
+generate-client  Writes a Swift package and/or Kotlin module from a schema IR file, each with the
+                 client's contract manifest; --contract narrows them to the fields it selects.
 diff             Compares two schema IR files; exits 1 when the change breaks an axis in --fail-on.
 `;
 
@@ -29,17 +32,17 @@ const AXES = ['read', 'write', 'storage'];
  */
 
 /**
- * Runs the CLI; returns the exit code (0 success, 1 breaking diff, 2 usage or input error).
+ * Runs the CLI; resolves to the exit code (0 success, 1 breaking diff, 2 usage or input error).
  * @param {string[]} argv the arguments after the executable and script
  * @param {CliIO} io
- * @returns {number}
+ * @returns {Promise<number>}
  */
-export function runCli(argv, io) {
+export async function runCli(argv, io) {
 	const [command, ...rest] = argv;
 	try {
 		switch (command) {
 			case 'generate-client':
-				return generateClient(rest, io);
+				return await generateClient(rest, io);
 			case 'diff':
 				return diff(rest, io);
 			case '--version':
@@ -64,9 +67,9 @@ export function runCli(argv, io) {
 /**
  * @param {string[]} args
  * @param {CliIO} io
- * @returns {number}
+ * @returns {Promise<number>}
  */
-function generateClient(args, io) {
+async function generateClient(args, io) {
 	const { values } = parseArgs({
 		args,
 		options: {
@@ -75,6 +78,8 @@ function generateClient(args, io) {
 			'swift-module': { type: 'string' },
 			kotlin: { type: 'string' },
 			'kotlin-package': { type: 'string' },
+			contract: { type: 'string' },
+			build: { type: 'string' },
 		},
 		strict: true,
 	});
@@ -89,7 +94,12 @@ function generateClient(args, io) {
 		kotlin: values.kotlin,
 		kotlinPackage: values['kotlin-package'],
 	};
-	const outputs = renderClientOutputs(ir, options);
+	const contractDocument = values.contract
+		? await loadClientContractFile(path.resolve(io.cwd, values.contract))
+		: undefined;
+	const client = applyClientContract(ir, contractDocument, { build: values.build });
+	for (const diagnostic of client.diagnostics) io.stderr(`warning: ${diagnostic.message}\n`);
+	const outputs = renderClientOutputs(ir, options, client);
 	const { written, createdScaffolds } = publishClientOutputs(outputs);
 	for (const file of [...createdScaffolds, ...written])
 		io.stdout(`wrote ${path.relative(io.cwd, file)}\n`);

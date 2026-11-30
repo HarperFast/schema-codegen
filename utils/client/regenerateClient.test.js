@@ -150,4 +150,62 @@ describe('regenerateClient', () => {
 		).rejects.toThrow(/dot-separated identifiers/);
 		expect(fs.readdirSync(directory)).toEqual([]);
 	});
+
+	it('narrows the packages to harper-contract.yaml while the IR file keeps the whole schema', async () => {
+		fs.writeFileSync(
+			path.join(directory, 'harper-contract.yaml'),
+			'app: com.example.shop\nselect:\n  Product: [name]\n',
+		);
+		const ir = await regenerateClient(
+			spikeTables(),
+			options({ syncProfiles: undefined, contract: 'harper-contract.yaml' }),
+		);
+		const written = JSON.parse(
+			fs.readFileSync(path.join(directory, 'client', 'harper-schema.json'), 'utf8'),
+		);
+		expect(written.tables.map((/** @type {any} */ table) => table.name)).toEqual([
+			'Order',
+			'Product',
+			'Report',
+		]);
+		const manifest = JSON.parse(
+			fs.readFileSync(path.join(directory, 'ios', 'HarperModels', 'harper-contract.json'), 'utf8'),
+		);
+		expect(manifest).toMatchObject({ app: 'com.example.shop', schemaHash: ir?.schemaHash });
+		expect(manifest.tables).toHaveLength(1);
+		expect(manifest.tables[0].read.map((/** @type {any} */ field) => field.name)).toEqual([
+			'id',
+			'name',
+		]);
+	});
+
+	it('logs contract warnings, and publishes nothing when the contract is invalid or missing', async () => {
+		fs.writeFileSync(path.join(directory, 'harper-contract.yaml'), 'select:\n  Order: [status]\n');
+		fs.writeFileSync(
+			path.join(directory, 'sync.yaml'),
+			'profiles:\n  storefront:\n    tables: [Product]\n',
+		);
+		await regenerateClient(spikeTables(), options({ contract: 'harper-contract.yaml' }));
+		expect(warnings()).toContainEqual(
+			expect.stringContaining('sync profile "storefront" covers data.Product'),
+		);
+
+		fs.rmSync(path.join(directory, 'client'), { recursive: true });
+		fs.writeFileSync(path.join(directory, 'harper-contract.yaml'), 'select:\n  Order: [total]\n');
+		await expect(
+			regenerateClient(spikeTables(), options({ contract: 'harper-contract.yaml' })),
+		).rejects.toThrow(/"total" is not a field of data\.Order/);
+		await expect(
+			regenerateClient(spikeTables(), options({ contract: 'missing.yaml' })),
+		).rejects.toThrow(/does not exist/);
+		expect(fs.existsSync(path.join(directory, 'client'))).toBe(false);
+	});
+
+	it('ignores the contract when no package is generated', async () => {
+		await regenerateClient(
+			spikeTables(),
+			options({ swift: undefined, kotlin: undefined, contract: 'missing.yaml' }),
+		);
+		expect(fs.existsSync(path.join(directory, 'client', 'harper-schema.json'))).toBe(true);
+	});
 });

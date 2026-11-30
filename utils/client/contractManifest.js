@@ -1,0 +1,134 @@
+/** @import { IRType, SchemaIR } from './irTypes.js' */
+import { hashCanonical } from './canonicalHash.js';
+import { compareText } from './syncProfiles.js';
+
+/**
+ * The manifest format version. Bump it whenever what a manifest lists, or how its hash is
+ * computed, changes: it is part of the hash.
+ */
+export const MANIFEST_VERSION = 1;
+
+/** The manifest's file name, at the root of every generated package. */
+export const MANIFEST_FILE = 'harper-contract.json';
+
+/**
+ * @typedef {Object} ManifestField
+ * @property {string} name
+ * @property {IRType} type
+ * @property {boolean} optional whether the client decodes a record without it
+ *
+ * @typedef {Object} ManifestTable
+ * @property {string} database
+ * @property {string} name
+ * @property {string | null} primaryKey
+ * @property {boolean} sealed
+ * @property {ManifestField[]} read every field the client holds, by name
+ * @property {string[]} filter the `read` fields the client can filter and sort on (indexed)
+ * @property {string[]} write the `read` fields the client can send in an insert, upsert or patch
+ *
+ * @typedef {Object} ManifestType
+ * @property {string} name the schema type name
+ * @property {ManifestField[]} attributes
+ *
+ * @typedef {Object} ContractManifest
+ * @property {number} manifestVersion
+ * @property {string} hash `hashContractManifest` of this manifest
+ * @property {string | null} app
+ * @property {'swift' | 'kotlin'} platform
+ * @property {string | null} build
+ * @property {string | null} generator
+ * @property {number} irVersion
+ * @property {string} schemaHash the full schema's hash
+ * @property {ManifestTable[]} tables sorted by database, then name
+ * @property {ManifestType[]} types the nested types the fields reach, by name
+ */
+
+/**
+ * The contract manifest of a client generated from `ir`: per table, the fields the client reads,
+ * filters and sorts on, and writes, with their IR types. Everything is sorted, so equal selections
+ * produce identical manifests.
+ * @param {SchemaIR} ir the IR the client is generated from (narrowed by its contract)
+ * @param {Object} options
+ * @param {'swift' | 'kotlin'} options.platform
+ * @param {string | null} [options.app]
+ * @param {string | null} [options.build]
+ * @param {string} [options.schemaHash] the full schema's hash; defaults to the IR's
+ * @returns {ContractManifest}
+ */
+export function buildContractManifest(ir, { platform, app = null, build = null, schemaHash }) {
+	const tables = [...ir.tables]
+		.sort((a, b) => compareText(a.database, b.database) || compareText(a.name, b.name))
+		.map((table) => {
+			const optional = new Map(
+				table.projections.record.map((field) => [field.name, field.optional]),
+			);
+			const written = [
+				...table.projections.insert,
+				...(table.projections.upsert ?? []),
+				...table.projections.patch,
+			].map((field) => field.name);
+			return {
+				database: table.database,
+				name: table.name,
+				primaryKey: table.primaryKey,
+				sealed: table.sealed,
+				read: sortedByName(table.attributes).map((attribute) => ({
+					name: attribute.name,
+					type: attribute.type,
+					optional: /** @type {boolean} */ (optional.get(attribute.name)),
+				})),
+				filter: table.projections.query.map((field) => field.name).sort(compareText),
+				write: [...new Set(written)].sort(compareText),
+			};
+		});
+	const types = sortedByName(ir.types).map((type) => ({
+		name: type.name,
+		attributes: sortedByName(type.attributes).map((attribute) => ({
+			name: attribute.name,
+			type: attribute.type,
+			optional: attribute.nullable,
+		})),
+	}));
+	const contract = { manifestVersion: MANIFEST_VERSION, irVersion: ir.irVersion, tables, types };
+	return {
+		manifestVersion: MANIFEST_VERSION,
+		hash: hashContractManifest(contract),
+		app,
+		platform,
+		build,
+		generator: ir.generator ?? null,
+		irVersion: ir.irVersion,
+		schemaHash: schemaHash ?? ir.schemaHash,
+		tables,
+		types,
+	};
+}
+
+/**
+ * The manifest hash: SHA-256 of the canonical JSON of `{ manifestVersion, irVersion, tables,
+ * types }`. The app, platform, build, generator and full schema hash identify who published the
+ * manifest and are left out, so builds that depend on the same fields share a hash, and a field the
+ * client does not select never changes it.
+ * @param {Pick<ContractManifest, 'manifestVersion' | 'irVersion' | 'tables' | 'types'>} manifest
+ * @returns {string}
+ */
+export function hashContractManifest({ manifestVersion, irVersion, tables, types }) {
+	return hashCanonical({ manifestVersion, irVersion, tables, types });
+}
+
+/**
+ * @param {ContractManifest} manifest
+ * @returns {string}
+ */
+export function serializeContractManifest(manifest) {
+	return `${JSON.stringify(manifest, null, '\t')}\n`;
+}
+
+/**
+ * @template {{ name: string }} T
+ * @param {T[]} entries
+ * @returns {T[]}
+ */
+function sortedByName(entries) {
+	return [...entries].sort((a, b) => compareText(a.name, b.name));
+}

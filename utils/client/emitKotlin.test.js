@@ -3,10 +3,13 @@ import {
 	adversarialTables,
 	coverageTables,
 	coverageTypes,
+	deprecationTables,
+	deprecationTypes,
 	spikeProfiles,
 	spikeTables,
 } from '../../test/fixtures/clientSchema.js';
 import { buildSchemaIR } from './buildSchemaIR.js';
+import { applyClientContract } from './clientContract.js';
 import { GENERATED_MARKER } from './emitSupport.js';
 import { emitKotlinModule } from './emitKotlin.js';
 
@@ -38,6 +41,7 @@ describe('emitKotlinModule', () => {
 	it('lays out a Kotlin module under the package path with a user-owned build script', () => {
 		expect(files.map((file) => [file.path, file.scaffold])).toEqual([
 			['build.gradle.kts', true],
+			['harper-contract.json', false],
 			['src/main/kotlin/dev/harper/in/models/HarperRuntime.kt', false],
 			['src/main/kotlin/dev/harper/in/models/HarperSchema.kt', false],
 			['src/main/kotlin/dev/harper/in/models/Models.kt', false],
@@ -45,7 +49,7 @@ describe('emitKotlinModule', () => {
 	});
 
 	it('escapes keyword package segments and refuses package names that are not identifiers', () => {
-		for (const file of files.filter((candidate) => !candidate.scaffold)) {
+		for (const file of files.filter((candidate) => candidate.path.endsWith('.kt'))) {
 			expect(file.content).toContain('\npackage dev.harper.`in`.models\n');
 			expect(file.content.startsWith(GENERATED_MARKER)).toBe(true);
 		}
@@ -169,5 +173,53 @@ describe('emitKotlinModule', () => {
 		const runtime = source('HarperRuntime.kt');
 		expect(runtime).not.toContain('package harper.models');
 		expect(runtime).toContain('public sealed interface HarperValue');
+	});
+
+	it('emits the contract manifest beside the module, and its hash as a constant', () => {
+		const client = applyClientContract(
+			buildSchemaIR({ tables: spikeTables(), syncProfiles: spikeProfiles() }),
+			{ app: 'com.example.shop', select: { Product: ['name'] } },
+		);
+		const emitted = emitKotlinModule(client.ir, { contract: client });
+		const manifest = JSON.parse(
+			emitted.find((file) => file.path === 'harper-contract.json')?.content ?? '',
+		);
+		expect(manifest).toMatchObject({ app: 'com.example.shop', platform: 'kotlin', build: null });
+		expect(emitted.find((file) => file.path.endsWith('HarperSchema.kt'))?.content).toContain(
+			`public const val MANIFEST_HASH: String = "${manifest.hash}"`,
+		);
+		const product = emitted.find((file) => file.path.endsWith('Models.kt'))?.content ?? '';
+		expect(product).toContain(
+			'public data class Product(\n\tpublic val id: String,\n\tpublic val name: String? = null,\n\toverride val _version',
+		);
+		expect(product).toContain(
+			'private val declaredAttributes: Set<String> = setOf("id", "name", "price", "category")',
+		);
+		expect(product).toContain(
+			'throw HarperEncodingError.ReplacementUnsupported("Product", "price")',
+		);
+	});
+
+	it('marks deprecated attributes and suppresses the warnings only inside generated files', () => {
+		const emitted = emitKotlinModule(
+			buildSchemaIR({ tables: deprecationTables(), types: deprecationTypes() }),
+		);
+		const deprecated = emitted.find((file) => file.path.endsWith('Models.kt'))?.content ?? '';
+		expect(deprecated).toContain('"DEPRECATION"');
+		expect(deprecated).toContain(
+			'\t@Deprecated("renamed to \\"title\\" */ \\$x (sunset 2027-06-30)")\n\tpublic val name: String? = null,\n',
+		);
+		expect(deprecated).toContain(
+			'\t@Deprecated("Deprecated in the schema")\n\tpublic val default: Int,\n',
+		);
+		expect(deprecated).toMatch(
+			/public data class New\([\s\S]*\t\t@Deprecated\("no longer used"\)\n\t\tpublic val legacyCode: String\? = null,/,
+		);
+		expect(deprecated).toContain(
+			'\t\t\t@Deprecated("renamed to \\"title\\" */ \\$x (sunset 2027-06-30)")\n\t\t\tname_2("name"),\n',
+		);
+		expect(deprecated).toContain(
+			'\t@Deprecated("use postalCode")\n\tpublic val zip: String? = null,\n',
+		);
 	});
 });

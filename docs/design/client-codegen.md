@@ -404,6 +404,95 @@ yet, the diff has two consumers today: the dev-mode component warns when a regen
 breaking against the previous IR file, and `schema-codegen diff` exits non-zero on a breaking
 change — the CI check the design doc's risk (4) asks for.
 
+## Client contracts and manifests
+
+A client build declares the fields it depends on, so the server can send it only those fields,
+count which builds use which field, and deprecate or remove a field without breaking a build that
+shipped. The declaration is a **contract manifest**, emitted with every generated package.
+
+- **Selection.** Without a contract file the selection is every stored attribute of every table
+  the IR describes, resolved into explicit lists at generation time (the frozen default): a field
+  added later belongs to the next build, never to one already shipped. A `harper-contract.yaml`
+  (`app`, optional `build`, `select: { Table: [fields] | '*' }`, `database.Table` keys for other
+  databases or ambiguous names) narrows it. Unknown keys, tables and fields, relationships, and
+  fields that embed an unselected table are errors, reported together, and nothing is regenerated;
+  a missing contract file is an error rather than a silent widening.
+- **Narrowing** (`narrowSchemaIR`) produces a valid IR over the selected tables: their selected
+  attributes plus the primary key, every attribute a kept `@computed(from:)` expression mentions
+  (transitively; the expression reads fields as bare names, so over-keeping a name costs a column,
+  never data), and the scope attributes of the profiles that still apply. A profile covering an
+  unselected table is dropped with a `CONTRACT_PROFILE_DROPPED` warning; an omitted attribute the
+  server requires on insert raises `CONTRACT_REQUIRED_OMITTED`. Nested types only omitted fields
+  reach are dropped. Projections and hashes are recomputed, so emitters need no narrowing logic.
+  The IR file the component publishes always describes the whole schema; only the packages are
+  narrowed.
+- **Omitted attributes.** A narrowed table lists what it left out as
+  `omitted: [{ name, readOnly }]`. Models add those names to the ones kept out of `_extra`, so an
+  omitted value the server still sends is neither stored nor echoed back, and a table that omits a
+  writable attribute has `upsert: null`: the client never holds the value, so a `PUT` would erase it
+  (`HarperTableSchema.replaceable` is false and a client writes with a patch instead). `omitted`
+  enters the table contract hash only when present.
+- **Manifest** (`harper-contract.json` at the package root; `buildContractManifest`):
+
+```jsonc
+{
+	"manifestVersion": 1,
+	"hash": "<sha256 hex>", // HarperSchema.manifestHash / MANIFEST_HASH
+	"app": "com.example.shop", // null without a contract
+	"platform": "swift", // or "kotlin"
+	"build": "1.4.0 (212)", // null unless given
+	"generator": "@harperfast/schema-codegen@<version>",
+	"irVersion": 1,
+	"schemaHash": "<sha256 hex>", // the whole schema the client was generated from
+	"tables": [
+		{
+			"database": "data",
+			"name": "Product",
+			"primaryKey": "id",
+			"sealed": false,
+			"read": [
+				{ "name": "price", "type": { "kind": "scalar", "scalar": "Float" }, "optional": true },
+			],
+			"filter": ["category"], // indexed read fields
+			"write": ["id", "price"], // read fields in the insert, upsert or patch projection
+		},
+	],
+	// nested types the read fields reach, with the same field shape
+	"types": [{ "name": "Address", "attributes": [] }],
+}
+```
+
+- **Manifest hash** = SHA-256 of the canonical JSON of `{manifestVersion, irVersion, tables,
+  types}`, everything sorted by name. App, platform, build, generator and the full schema hash are
+  publication metadata and stay out, so equal hashes mean the same field-level contract, a field
+  the client does not select never changes it, and builds of different apps or platforms that
+  depend on the same fields share it. Whether a table can be replaced in full is a request shape,
+  not a field dependency, and is not part of it either.
+
+## Deprecation
+
+`@deprecated(reason:)` is a GraphQL-spec directive; Harper keeps it on the attribute as
+`deprecated: { reason, sunset }`. The IR copies it to table and nested attributes as
+`deprecated: { reason: string | null, sunset: string | null }` (`true` and a bare reason string are
+accepted), present only on deprecated attributes. Like `description` it is metadata: no hash
+covers it, because it changes nothing a device stores or sends. Emitters annotate it:
+
+- Swift: `@available(*, deprecated, message:)` on the property, its `New`/`Patch` counterparts, and
+  its `Patch.Field` case. Swift has no warning suppression, so the public property is a computed
+  property over a private stored one (named to avoid every member) that the generated
+  initializers, decoders and encoders use; synthesized `Hashable` still covers the stored value.
+- Kotlin: `@Deprecated(...)` on the property and enum entry; the generated files suppress
+  `DEPRECATION`, which leaves warnings in the app's own files.
+- TypeScript (`schemaTypes`): a `/** @deprecated reason */` doc comment on the interface property.
+
+Initializer and `copy` arguments carry no annotation in either language, so passing a deprecated
+field there does not warn.
+
+**IR version.** Neither change bumps `irVersion`. Deprecation is not hashed. `omitted` exists only
+on narrowed IRs, which are never published as the IR file, and it is hashed only when present, so
+every existing IR keeps its hashes; a generator that predates it refuses a narrowed IR (its
+recomputed projections and hashes do not match), which fails closed.
+
 ## Entry points and publication
 
 Component options (dev mode, flat like the existing `schemaTypes`/`jsdoc`):
@@ -413,6 +502,7 @@ Component options (dev mode, flat like the existing `schemaTypes`/`jsdoc`):
   package: '@harperfast/schema-codegen'
   schemaIR: client/harper-schema.json
   syncProfiles: sync.yaml
+  contract: harper-contract.yaml # optional; narrows the packages
   swift: ios/HarperModels
   swiftModule: HarperModels # default HarperModels
   kotlin: android/harper-models
@@ -450,7 +540,7 @@ CLI (`bin/schema-codegen.js`, `npx @harperfast/schema-codegen …`), working fro
 runs in CI without a Harper instance; errors exit non-zero with a one-line message:
 
 ```
-schema-codegen generate-client --ir client/harper-schema.json --swift ios/HarperModels --kotlin android/harper-models
+schema-codegen generate-client --ir client/harper-schema.json --swift ios/HarperModels --kotlin android/harper-models [--contract harper-contract.yaml] [--build <id>]
 schema-codegen diff old.json new.json [--json] [--fail-on read,write,storage]
 ```
 
@@ -460,7 +550,8 @@ source and will serve `buildSchemaIR` output.
 
 Package: `bin`, and `main` for `index.js`, which exports `buildSchemaIR`, `normalizeSyncProfiles`,
 `diffSchemaIR`, `assertSchemaIR`, `emitSwiftPackage` and `emitKotlinModule` for the gateway and
-Studio; `files` gains `index.js` and `bin/`. There is deliberately no `exports` map: it would block
+Studio, and `parseClientContract`, `applyClientContract`, `narrowSchemaIR`,
+`buildContractManifest` and `hashContractManifest` for whatever reads manifests; `files` gains `index.js` and `bin/`. There is deliberately no `exports` map: it would block
 the deep imports existing users may have, which is a breaking change for a feature release.
 Toolchain floor for generated code: Swift 5.9 (iOS 13,
 macOS 10.15), Kotlin 1.9 on the JVM (Android API 26 or desugaring for `java.time`/`Base64`).

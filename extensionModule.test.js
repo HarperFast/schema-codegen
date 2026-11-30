@@ -136,6 +136,15 @@ describe('handleApplication', () => {
 		expect(profilesOnly.handleEntry).not.toHaveBeenCalled();
 	});
 
+	it('watches the client contract file too', async () => {
+		const scope = fakeScope({ contract: 'harper-contract.yaml', swift: 'ios' });
+		await handleApplication(/** @type {any} */ (scope));
+		expect(scope.handleEntry).toHaveBeenCalledWith(
+			{ files: 'harper-contract.yaml' },
+			expect.any(Function),
+		);
+	});
+
 	it('regenerates on sync.yaml changes once started', async () => {
 		const scope = fakeScope({ syncProfiles: 'sync.yaml', schemaIR: 'ir.json' });
 		await handleApplication(/** @type {any} */ (scope));

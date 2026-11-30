@@ -7,6 +7,7 @@ import { hashContracts, hashProfile } from './contractHash.js';
 const CONTRACT_KEYS = new Set(['app', 'build', 'select']);
 const SINGLE_LINE = /^[^\p{Cc}\u2028\u2029]+$/u;
 const IDENTIFIER_TOKEN = /[A-Za-z_$][A-Za-z0-9_$]*/g;
+const STRING_LITERAL = /(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
 
 /**
  * A client contract (`harper-contract.yaml`) after validation.
@@ -63,16 +64,19 @@ export function parseClientContract(document) {
 			problems.push(`unknown key "${key}" (expected app, build, select)`);
 	}
 	const app = singleLine(document.app, 'app', problems);
-	const build = singleLine(
-		typeof document.build === 'number' ? String(document.build) : document.build,
-		'build',
-		problems,
-	);
+	// YAML reads an unquoted 1.10 as the number 1.1, so a build must be written as a string.
+	const build =
+		typeof document.build === 'number'
+			? (problems.push('build must be a quoted string (YAML reads 1.10 as the number 1.1)'), null)
+			: singleLine(document.build, 'build', problems);
 	/** @type {Record<string, string[] | '*'> | null} */
 	let select = null;
-	if (document.select !== undefined && document.select !== null) {
-		if (!isPlainObject(document.select)) {
-			problems.push('select must map table names to a list of fields or "*"');
+	if ('select' in document) {
+		// An empty select is refused rather than read as "every field" or as "nothing".
+		if (!isPlainObject(document.select) || Object.keys(document.select).length === 0) {
+			problems.push(
+				'select must map at least one table name to a list of fields or "*"; leave it out to select every field',
+			);
 		} else {
 			select = {};
 			for (const [table, fields] of Object.entries(document.select)) {
@@ -96,10 +100,10 @@ export function parseClientContract(document) {
 /**
  * Applies a client contract to a schema IR. Without a `select`, the client depends on every field
  * of every table, and the IR is used as it is. With one, the IR is narrowed: only the selected
- * tables remain, each with its selected fields plus the primary key, the attributes a selected
- * client-side `@computed` attribute is computed from, and the scope attributes of the sync profiles
- * the client still covers. A profile that covers a table the contract does not select is left out.
- * Selecting an unknown table or field is an error.
+ * tables remain, each with its selected fields plus the primary key and the attributes a selected
+ * client-side `@computed` attribute is computed from. Nothing else decides the selection, so a
+ * server-side change to a sync profile never adds or removes a field. A profile that covers a
+ * table the contract does not select is left out. Selecting an unknown table or field is an error.
  * @param {SchemaIR} ir a valid schema IR
  * @param {unknown} [document] the parsed contract file
  * @param {{ build?: string | null }} [overrides] `build` replaces the contract's
@@ -107,7 +111,10 @@ export function parseClientContract(document) {
  */
 export function applyClientContract(ir, document, overrides = {}) {
 	const contract = parseClientContract(document);
-	const build = overrides.build ?? contract.build;
+	/** @type {string[]} */
+	const problems = [];
+	const build = singleLine(overrides.build, 'build', problems) ?? contract.build;
+	if (problems.length > 0) throw contractError(problems);
 	if (contract.select === null) {
 		return { ir, app: contract.app, build, schemaHash: ir.schemaHash, diagnostics: [] };
 	}
@@ -170,12 +177,9 @@ export function narrowSchemaIR(ir, select) {
 			});
 			continue;
 		}
+		// Scope attributes are not kept: the server filters by them, and the client never reads
+		// them for the profile, so a scope may name an omitted attribute.
 		profiles.push(profile);
-		for (const entry of profile.tables) {
-			if (entry.scope.type !== 'match') continue;
-			const kept = /** @type {Set<string>} */ (keep.get(tableKey(entry.database, entry.table)));
-			for (const condition of entry.scope.conditions) kept.add(condition.attribute);
-		}
 	}
 
 	const tablesByKey = new Map(
@@ -275,7 +279,18 @@ export function narrowSchemaIR(ir, select) {
 	);
 	for (const table of tables) {
 		// The schema's own diagnostics (a required Blob) were reported when it was built.
+		const blobs = new Set(table.projections.unwritable);
 		table.projections = projectionsOf(table, objectTypes, narrowedByKey, []);
+		for (const name of table.projections.unwritable) {
+			if (blobs.has(name)) continue;
+			diagnostics.push({
+				level: 'warning',
+				code: 'CONTRACT_EMBEDDED_UNWRITABLE',
+				table: table.name,
+				attribute: name,
+				message: `${table.name}.${name} embeds a table the client contract narrows, so the client cannot write it: the value it would send lacks the fields the contract leaves out. Select the embedded table with '*' to write ${table.name}.${name}`,
+			});
+		}
 	}
 	const { tableHashes, schemaHash } = hashContracts(tables, types);
 	for (const table of tables) {
@@ -297,8 +312,9 @@ export function narrowSchemaIR(ir, select) {
 
 /**
  * Keeps every attribute a kept client-side `@computed` attribute is computed from, transitively.
- * The inputs are the attribute names its expression mentions: an expression reads the record's
- * fields as plain names, and keeping a name it only mentions in passing costs a field, never data.
+ * The inputs are the attribute names its expression mentions, as plain names or as string
+ * literals (`this['first-name']`): an expression reads the record's fields as plain names, and
+ * keeping a name it only mentions in passing costs a field, never data.
  * @param {IRTable} table
  * @param {Set<string>} kept
  */
@@ -308,7 +324,11 @@ function keepComputedInputs(table, kept) {
 	for (let attribute = pending.pop(); attribute; attribute = pending.pop()) {
 		const expression = attribute.computed?.from;
 		if (!expression) continue;
-		for (const [name] of expression.matchAll(IDENTIFIER_TOKEN)) {
+		const mentioned = [
+			...[...expression.matchAll(IDENTIFIER_TOKEN)].map((match) => match[0]),
+			...[...expression.matchAll(STRING_LITERAL)].map((match) => unquote(match[2])),
+		];
+		for (const name of mentioned) {
 			if (!stored.has(name) || kept.has(name)) continue;
 			kept.add(name);
 			pending.push(
@@ -316,6 +336,23 @@ function keepComputedInputs(table, kept) {
 			);
 		}
 	}
+}
+
+/**
+ * The text of a JavaScript string literal's body, with its escapes resolved well enough to name an
+ * attribute.
+ * @param {string} body
+ * @returns {string}
+ */
+function unquote(body) {
+	return body.replace(
+		/\\(u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|.)/g,
+		(_, escape, braced, unicode, hex) => {
+			const code = braced ?? unicode ?? hex;
+			if (code) return String.fromCodePoint(Number.parseInt(code, 16));
+			return { n: '\n', r: '\r', t: '\t' }[/** @type {string} */ (escape)] ?? escape;
+		},
+	);
 }
 
 /**

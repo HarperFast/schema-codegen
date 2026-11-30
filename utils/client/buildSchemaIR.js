@@ -466,11 +466,49 @@ function containsBlob(type, objectTypes, tablesByKey, visiting = new Set()) {
 }
 
 /**
+ * Whether a value of this type holds, at any depth, a record of a table a client contract
+ * narrowed. The client encodes such a record without the attributes its contract leaves out, so
+ * writing the value would erase them on the server.
+ * @param {IRType} type
+ * @param {Map<string, IRObjectType>} objectTypes
+ * @param {Map<string, IRTable>} tablesByKey
+ * @param {Set<string>} [visiting]
+ * @returns {boolean}
+ */
+function embedsNarrowedTable(type, objectTypes, tablesByKey, visiting = new Set()) {
+	switch (type.kind) {
+		case 'scalar':
+			return false;
+		case 'array':
+			return embedsNarrowedTable(type.element, objectTypes, tablesByKey, visiting);
+		case 'object': {
+			if (visiting.has(`o:${type.type}`)) return false;
+			visiting.add(`o:${type.type}`);
+			const attributes = objectTypes.get(type.type)?.attributes ?? [];
+			return attributes.some((attribute) =>
+				embedsNarrowedTable(attribute.type, objectTypes, tablesByKey, visiting),
+			);
+		}
+		case 'record': {
+			const key = tableKey(type.database, type.table);
+			const embedded = tablesByKey.get(key);
+			if (embedded?.omitted && embedded.omitted.length > 0) return true;
+			if (visiting.has(`r:${key}`)) return false;
+			visiting.add(`r:${key}`);
+			return (embedded?.attributes ?? []).some((attribute) =>
+				embedsNarrowedTable(attribute.type, objectTypes, tablesByKey, visiting),
+			);
+		}
+	}
+}
+
+/**
  * The defineTable projections over stored attributes, with Blob-bearing attributes kept out of
  * every write: the transport has no blob contract yet, so a write could only delete or corrupt one.
  * For the same reason a Blob-bearing attribute is optional on read whatever its schema nullability.
- * A table a client contract narrowed has no full replacement when it omits a writable attribute:
- * the client never holds that attribute, so a `PUT` would erase it.
+ * Two client-contract rules keep a narrowed client from erasing what it never holds: an attribute
+ * whose value embeds a narrowed table is kept out of every write too, and a table that omits a
+ * writable attribute has no full replacement.
  * @param {IRTable} table
  * @param {Map<string, IRObjectType>} objectTypes
  * @param {Map<string, IRTable>} tablesByKey
@@ -484,7 +522,12 @@ export function projectionsOf(table, objectTypes, tablesByKey, diagnostics) {
 			.map((attribute) => attribute.name),
 	);
 	const unwritable = table.attributes
-		.filter((attribute) => !attribute.readOnly && blobBearing.has(attribute.name))
+		.filter(
+			(attribute) =>
+				!attribute.readOnly &&
+				(blobBearing.has(attribute.name) ||
+					embedsNarrowedTable(attribute.type, objectTypes, tablesByKey)),
+		)
 		.map((attribute) => attribute.name);
 	for (const attribute of table.attributes) {
 		if (blobBearing.has(attribute.name) && requiredOnInsert(attribute)) {
@@ -498,7 +541,7 @@ export function projectionsOf(table, objectTypes, tablesByKey, diagnostics) {
 		}
 	}
 	const writable = table.attributes.filter(
-		(attribute) => !attribute.readOnly && !blobBearing.has(attribute.name),
+		(attribute) => !attribute.readOnly && !unwritable.includes(attribute.name),
 	);
 	const patchable = writable.filter((attribute) => !attribute.primaryKey);
 	return {

@@ -171,6 +171,24 @@ describe('client outputs', () => {
 		expect(findStaleGeneratedFiles(packageDirectory, outputs)).toEqual([]);
 	});
 
+	it('never overwrites a file at the manifest path that it did not generate', () => {
+		const outputs = renderClientOutputs(ir, options());
+		const manifest = /** @type {import('./clientOutputs.js').ClientOutput} */ (
+			outputs.find((output) => output.manifest && output.target === 'swift')
+		);
+		expect(path.basename(manifest.path)).toBe('harper-contract-manifest.json');
+		fs.mkdirSync(path.dirname(manifest.path), { recursive: true });
+		fs.writeFileSync(manifest.path, '{"select": {"Product": ["name"]}}\n');
+		expect(() => publishClientOutputs(outputs)).toThrow(/is not a generated contract manifest/);
+		expect(fs.readFileSync(manifest.path, 'utf8')).toBe('{"select": {"Product": ["name"]}}\n');
+		expect(fs.readdirSync(path.dirname(manifest.path))).toEqual(['harper-contract-manifest.json']);
+
+		fs.rmSync(manifest.path);
+		publishClientOutputs(outputs);
+		const regenerated = renderClientOutputs(ir, { ...options(), kotlin: undefined });
+		expect(() => publishClientOutputs(regenerated)).not.toThrow();
+	});
+
 	it('leaves no temporary files behind', () => {
 		publishClientOutputs(renderClientOutputs(ir, options()));
 		const all = /** @type {string[]} */ (fs.readdirSync(directory, { recursive: true }));

@@ -341,7 +341,11 @@ function checkScope(fail, path, scope, table) {
 					(/** @type {any} */ candidate) => candidate.name === condition.attribute,
 				)
 			: undefined;
-		if (!attribute || attribute.type.kind !== 'scalar')
+		// A narrowed table may omit a scope attribute: the server filters by it, the client never does.
+		const omitted = (table.omitted ?? []).some(
+			(/** @type {any} */ candidate) => candidate.name === condition?.attribute,
+		);
+		if (!omitted && (!attribute || attribute.type.kind !== 'scalar'))
 			fail(at, 'expected a scalar attribute of the table');
 		if (scoped.has(condition.attribute)) fail(at, `"${condition.attribute}" is scoped twice`);
 		scoped.add(condition.attribute);

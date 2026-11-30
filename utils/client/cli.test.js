@@ -107,7 +107,7 @@ describe('schema-codegen CLI', () => {
 		);
 		expect(stderr.join('')).toContain('warning: sync profile "storefront" covers data.Product');
 		const swiftManifest = JSON.parse(
-			fs.readFileSync(path.join(directory, 'ios', 'harper-contract.json'), 'utf8'),
+			fs.readFileSync(path.join(directory, 'ios', 'harper-contract-manifest.json'), 'utf8'),
 		);
 		expect(swiftManifest).toMatchObject({
 			app: 'com.example.shop',
@@ -116,7 +116,7 @@ describe('schema-codegen CLI', () => {
 		});
 		expect(swiftManifest.tables.map((/** @type {any} */ table) => table.name)).toEqual(['Order']);
 		const kotlinManifest = JSON.parse(
-			fs.readFileSync(path.join(directory, 'android', 'harper-contract.json'), 'utf8'),
+			fs.readFileSync(path.join(directory, 'android', 'harper-contract-manifest.json'), 'utf8'),
 		);
 		expect(kotlinManifest).toMatchObject({ platform: 'kotlin', hash: swiftManifest.hash });
 		const models = fs.readFileSync(

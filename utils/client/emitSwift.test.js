@@ -41,7 +41,7 @@ describe('emitSwiftPackage', () => {
 	it('lays out a Swift package with a user-owned manifest', () => {
 		expect(files.map((file) => [file.path, file.scaffold])).toEqual([
 			['Package.swift', true],
-			['harper-contract.json', false],
+			['harper-contract-manifest.json', false],
 			['Sources/HarperModels/HarperRuntime.swift', false],
 			['Sources/HarperModels/HarperSchema.swift', false],
 			['Sources/HarperModels/Models.swift', false],
@@ -198,7 +198,7 @@ describe('emitSwiftPackage', () => {
 		});
 		const emitted = emitSwiftPackage(client.ir, { contract: client });
 		const manifest = JSON.parse(
-			emitted.find((file) => file.path === 'harper-contract.json')?.content ?? '',
+			emitted.find((file) => file.path === 'harper-contract-manifest.json')?.content ?? '',
 		);
 		expect(manifest).toMatchObject({
 			app: 'com.example.shop',

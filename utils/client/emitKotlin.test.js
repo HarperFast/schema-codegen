@@ -41,7 +41,7 @@ describe('emitKotlinModule', () => {
 	it('lays out a Kotlin module under the package path with a user-owned build script', () => {
 		expect(files.map((file) => [file.path, file.scaffold])).toEqual([
 			['build.gradle.kts', true],
-			['harper-contract.json', false],
+			['harper-contract-manifest.json', false],
 			['src/main/kotlin/dev/harper/in/models/HarperRuntime.kt', false],
 			['src/main/kotlin/dev/harper/in/models/HarperSchema.kt', false],
 			['src/main/kotlin/dev/harper/in/models/Models.kt', false],
@@ -182,7 +182,7 @@ describe('emitKotlinModule', () => {
 		);
 		const emitted = emitKotlinModule(client.ir, { contract: client });
 		const manifest = JSON.parse(
-			emitted.find((file) => file.path === 'harper-contract.json')?.content ?? '',
+			emitted.find((file) => file.path === 'harper-contract-manifest.json')?.content ?? '',
 		);
 		expect(manifest).toMatchObject({ app: 'com.example.shop', platform: 'kotlin', build: null });
 		expect(emitted.find((file) => file.path.endsWith('HarperSchema.kt'))?.content).toContain(

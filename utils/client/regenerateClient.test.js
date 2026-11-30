@@ -169,7 +169,10 @@ describe('regenerateClient', () => {
 			'Report',
 		]);
 		const manifest = JSON.parse(
-			fs.readFileSync(path.join(directory, 'ios', 'HarperModels', 'harper-contract.json'), 'utf8'),
+			fs.readFileSync(
+				path.join(directory, 'ios', 'HarperModels', 'harper-contract-manifest.json'),
+				'utf8',
+			),
 		);
 		expect(manifest).toMatchObject({ app: 'com.example.shop', schemaHash: ir?.schemaHash });
 		expect(manifest.tables).toHaveLength(1);

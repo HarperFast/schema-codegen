@@ -8,8 +8,11 @@ import { compareText } from './syncProfiles.js';
  */
 export const MANIFEST_VERSION = 1;
 
-/** The manifest's file name, at the root of every generated package. */
-export const MANIFEST_FILE = 'harper-contract.json';
+/**
+ * The manifest's file name, at the root of every generated package; distinct from the contract
+ * file (`harper-contract.yaml` or `.json`) it is generated from.
+ */
+export const MANIFEST_FILE = 'harper-contract-manifest.json';
 
 /**
  * @typedef {Object} ManifestField
@@ -114,6 +117,27 @@ export function buildContractManifest(ir, { platform, app = null, build = null, 
  */
 export function hashContractManifest({ manifestVersion, irVersion, tables, types }) {
 	return hashCanonical({ manifestVersion, irVersion, tables, types });
+}
+
+/**
+ * Whether text is a manifest this package generated, so publishing never overwrites another file
+ * that happens to have the manifest's name.
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function isGeneratedManifest(text) {
+	try {
+		const parsed = JSON.parse(text);
+		return (
+			parsed !== null &&
+			typeof parsed === 'object' &&
+			typeof parsed.manifestVersion === 'number' &&
+			typeof parsed.hash === 'string' &&
+			Array.isArray(parsed.tables)
+		);
+	} catch {
+		return false;
+	}
 }
 
 /**

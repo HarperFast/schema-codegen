@@ -46,7 +46,8 @@
  * @property {IRProjectionField[] | null} upsert null when a full replacement is unsafe
  * @property {IRProjectionField[]} patch
  * @property {string[]} clearable patch attributes that may be set to null
- * @property {string[]} unwritable attributes kept out of every write because they have no client write contract (Blob)
+ * @property {string[]} unwritable attributes kept out of every write because they have no client
+ *   write contract: they hold a Blob, or embed a table the client contract narrows
  * @property {IRProjectionField[]} query
  *
  * @typedef {'TEXT' | 'INTEGER' | 'REAL' | 'BLOB'} IRAffinity

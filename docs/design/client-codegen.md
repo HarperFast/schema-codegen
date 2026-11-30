@@ -413,16 +413,19 @@ shipped. The declaration is a **contract manifest**, emitted with every generate
 - **Selection.** Without a contract file the selection is every stored attribute of every table
   the IR describes, resolved into explicit lists at generation time (the frozen default): a field
   added later belongs to the next build, never to one already shipped. A `harper-contract.yaml`
-  (`app`, optional `build`, `select: { Table: [fields] | '*' }`, `database.Table` keys for other
-  databases or ambiguous names) narrows it. Unknown keys, tables and fields, relationships, and
-  fields that embed an unselected table are errors, reported together, and nothing is regenerated;
-  a missing contract file is an error rather than a silent widening.
+  (`app`, optional quoted `build`, `select: { Table: [fields] | '*' }`, `database.Table` keys for
+  other databases or ambiguous names) narrows it. Unknown keys, tables and fields, relationships,
+  fields that embed an unselected table, an empty `select` and an unquoted numeric `build` (YAML
+  reads `1.10` as `1.1`) are errors, reported together, and nothing is regenerated; a missing
+  contract file is an error rather than a silent widening.
 - **Narrowing** (`narrowSchemaIR`) produces a valid IR over the selected tables: their selected
-  attributes plus the primary key, every attribute a kept `@computed(from:)` expression mentions
-  (transitively; the expression reads fields as bare names, so over-keeping a name costs a column,
-  never data), and the scope attributes of the profiles that still apply. A profile covering an
-  unselected table is dropped with a `CONTRACT_PROFILE_DROPPED` warning; an omitted attribute the
-  server requires on insert raises `CONTRACT_REQUIRED_OMITTED`. Nested types only omitted fields
+  attributes plus the primary key and every attribute a kept `@computed(from:)` expression
+  mentions, as a bare name or a string literal (`this['first-name']`), transitively; over-keeping a
+  name costs a column, never data. Nothing else adds a field: sync scopes are server-side filters,
+  so a profile may scope by an omitted attribute, and a server-side profile change never changes a
+  narrowed selection or its manifest hash. A profile covering an unselected table is dropped with a
+  `CONTRACT_PROFILE_DROPPED` warning; an omitted attribute the server requires on insert raises
+  `CONTRACT_REQUIRED_OMITTED`. Nested types only omitted fields
   reach are dropped. Projections and hashes are recomputed, so emitters need no narrowing logic.
   The IR file the component publishes always describes the whole schema; only the packages are
   narrowed.
@@ -430,9 +433,17 @@ shipped. The declaration is a **contract manifest**, emitted with every generate
   `omitted: [{ name, readOnly }]`. Models add those names to the ones kept out of `_extra`, so an
   omitted value the server still sends is neither stored nor echoed back, and a table that omits a
   writable attribute has `upsert: null`: the client never holds the value, so a `PUT` would erase it
-  (`HarperTableSchema.replaceable` is false and a client writes with a patch instead). `omitted`
-  enters the table contract hash only when present.
-- **Manifest** (`harper-contract.json` at the package root; `buildContractManifest`):
+  (`HarperTableSchema.replaceable` is false and a client writes with a patch instead). An
+  attribute whose value embeds a narrowed table at any depth (a record, a list of them, a nested
+  type holding one, or a record that embeds one) is `unwritable` like a Blob: the model encodes the
+  embedded record without its omitted attributes, so any write of the value would erase them.
+  It stays readable, leaves every write projection, nulls `upsert`, and raises
+  `CONTRACT_EMBEDDED_UNWRITABLE`; selecting the embedded table whole makes it writable again.
+  `omitted` enters the table contract hash only when present, and an embedding table's hash covers
+  it through the embedded table's shape.
+- **Publication.** A manifest is never written over a file at its path that does not parse as a
+  generated manifest, so a contract kept in the package directory is safe.
+- **Manifest** (`harper-contract-manifest.json` at the package root; `buildContractManifest`):
 
 ```jsonc
 {
@@ -466,7 +477,8 @@ shipped. The declaration is a **contract manifest**, emitted with every generate
   types}`, everything sorted by name. App, platform, build, generator and the full schema hash are
   publication metadata and stay out, so equal hashes mean the same field-level contract, a field
   the client does not select never changes it, and builds of different apps or platforms that
-  depend on the same fields share it. Whether a table can be replaced in full is a request shape,
+  depend on the same fields share it. Nested types and `'*'` tables are selected whole: a field
+  added to one is selected by the next generation. Whether a table can be replaced in full is a request shape,
   not a field dependency, and is not part of it either.
 
 ## Deprecation

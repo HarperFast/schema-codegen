@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { commitStaged, discardStaged, readIfExists, stageFile } from '../writeIfChanged.js';
 import { applyClientContract } from './clientContract.js';
+import { isGeneratedManifest, MANIFEST_FILE } from './contractManifest.js';
 import { GENERATED_MARKER } from './emitSupport.js';
 import { emitKotlinModule } from './emitKotlin.js';
 import { emitSwiftPackage } from './emitSwift.js';
@@ -30,6 +31,7 @@ const ROOT_BUILD_DIRECTORIES = new Set(['build', 'node_modules']);
  * @property {string} content
  * @property {boolean} scaffold written only when absent
  * @property {'swift' | 'kotlin' | 'ir'} target
+ * @property {boolean} [manifest] the contract manifest: never written over a file it did not generate
  */
 
 /**
@@ -63,6 +65,7 @@ export function renderClientOutputs(ir, options, client = applyClientContract(ir
 				content: file.content,
 				scaffold: file.scaffold,
 				target: 'swift',
+				...(file.path === MANIFEST_FILE ? { manifest: true } : {}),
 			});
 		}
 	}
@@ -77,6 +80,7 @@ export function renderClientOutputs(ir, options, client = applyClientContract(ir
 				content: file.content,
 				scaffold: file.scaffold,
 				target: 'kotlin',
+				...(file.path === MANIFEST_FILE ? { manifest: true } : {}),
 			});
 		}
 	}
@@ -105,6 +109,11 @@ export function publishClientOutputs(outputs) {
 		for (const output of outputs) {
 			const previous = readIfExists(output.path);
 			if (output.scaffold ? previous !== undefined : previous === output.content) continue;
+			if (output.manifest && previous !== undefined && !isGeneratedManifest(previous)) {
+				throw new Error(
+					`${output.path} exists and is not a generated contract manifest; move it so the manifest can be written there`,
+				);
+			}
 			fs.mkdirSync(path.dirname(output.path), { recursive: true });
 			pending.push({ output, staged: stageFile(output.path, output.content), previous });
 		}

@@ -200,7 +200,7 @@ and needs Android API 26 (or core library desugaring) for `java.time`. `Package.
 
 ### Client contracts
 
-Every generated package carries a contract manifest, `harper-contract.json`, at its root: the app
+Every generated package carries a contract manifest, `harper-contract-manifest.json`, at its root: the app
 id, platform, build, generator and schema hash, and, per table, the fields the client reads, the
 fields it can filter and sort on (indexed), and the fields it can write, each read field with its IR
 type. Its `hash` is exposed as `HarperSchema.manifestHash` (Swift) and `HarperSchema.MANIFEST_HASH`
@@ -212,27 +212,36 @@ shipped. A `harper-contract.yaml` narrows that selection:
 
 ```yaml
 app: com.example.shop # recorded in the manifest
-build: '1.4.0 (212)' # optional; --build on the CLI overrides it
+build: '1.4.0 (212)' # optional, quoted; --build on the CLI overrides it
 select:
   Product: [title, price] # only these fields
   Order: '*' # every field the table has when the client is generated
   analytics.Event: [kind] # database.Table outside the default database, or when a name is ambiguous
 ```
 
-Tables not listed are not generated. Models, `New` and `Patch` bodies then hold only the selected
-fields, plus the primary key, the attributes a selected `@computed` attribute is computed from, and
-the scope attributes of the sync profiles the client still covers. Attributes the contract leaves
-out are dropped when decoding and never sent back; because the client never holds them, a table
-that omits a writable attribute cannot be replaced in full (`encodeUpsertRow` throws), so write
-with a patch. A sync profile covering a table the contract does not select is left out, with a
-warning. Selecting an unknown table or field, a relationship, or a field that embeds a table the
-contract does not select is an error, and nothing is regenerated.
+Tables not listed are not generated; leave `select` out to select everything (an empty `select`
+is an error). Models, `New` and `Patch` bodies then hold only the selected fields, plus the primary
+key and the attributes a selected `@computed` attribute is computed from — nothing else, so a
+change to a sync profile on the server never adds or removes a field. Attributes the contract
+leaves out are dropped when decoding and never sent back. Because the client never holds them:
+
+- a table that omits a writable attribute cannot be replaced in full (`encodeUpsertRow` throws), so
+  write it with a patch;
+- a field whose value embeds such a narrowed table (directly, in a list or in a nested type) is
+  read-only on the client, with a warning, since writing it would erase the embedded record's
+  omitted fields. Select the embedded table with `'*'` to write it.
+
+A sync profile covering a table the contract does not select is left out, with a warning. Selecting
+an unknown table or field, a relationship, or a field that embeds a table the contract does not
+select is an error, and nothing is regenerated.
 
 The manifest hash is the SHA-256 of the canonical JSON (keys sorted) of the manifest's
 `{ manifestVersion, irVersion, tables, types }`. It stays the same across regenerations while
-nothing the client selected changes, does not change when the server adds a field the client does
-not select, and does not depend on the app, platform or build, so builds that depend on the same
-fields share it.
+nothing the client selected changes, and does not depend on the app, platform or build, so builds
+that depend on the same fields share it. A field the server adds to a table listed field by field,
+or to a table the contract does not select, leaves it unchanged. Tables selected with `'*'` and
+nested types are selected whole, so a field added to one of them is part of the next generation
+and changes the hash.
 
 ### Deprecated fields
 

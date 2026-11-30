@@ -9,11 +9,14 @@ import {
 	spikeTables,
 } from '../../test/fixtures/clientSchema.js';
 import { buildSchemaIR } from './buildSchemaIR.js';
+import { emitKotlinModule } from './emitKotlin.js';
+import { emitSwiftPackage } from './emitSwift.js';
 import {
 	applyClientContract,
 	loadClientContractFile,
 	parseClientContract,
 } from './clientContract.js';
+import { buildContractManifest } from './contractManifest.js';
 import { assertSchemaIR } from './validateSchemaIR.js';
 
 const spike = () => buildSchemaIR({ tables: spikeTables(), syncProfiles: spikeProfiles() });
@@ -32,11 +35,22 @@ function table(ir, name) {
 describe('parseClientContract', () => {
 	it('defaults to no app, no build and every field', () => {
 		expect(parseClientContract(undefined)).toEqual({ app: null, build: null, select: null });
-		expect(parseClientContract({ app: 'com.example.shop', build: 212 })).toEqual({
+		expect(parseClientContract({ app: 'com.example.shop', build: '1.10' })).toEqual({
 			app: 'com.example.shop',
-			build: '212',
+			build: '1.10',
 			select: null,
 		});
+	});
+
+	it('refuses an unquoted numeric build, which YAML would have rounded', () => {
+		expect(() => parseClientContract({ build: 1.1 })).toThrow(/build must be a quoted string/);
+	});
+
+	it('refuses an empty select instead of guessing whether it means everything or nothing', () => {
+		expect(() => parseClientContract({ select: null })).toThrow(
+			/select must map at least one table[\s\S]*leave it out to select every field/,
+		);
+		expect(() => parseClientContract({ select: {} })).toThrow(/select must map at least one table/);
 	});
 
 	it('reports every problem at once and never treats a typo as "select everything"', () => {
@@ -61,6 +75,9 @@ describe('applyClientContract', () => {
 		expect(client.ir).toBe(ir);
 		expect(client).toMatchObject({ app: 'shop', build: '1.0 (7)', schemaHash: ir.schemaHash });
 		expect(client.diagnostics).toEqual([]);
+		expect(() => applyClientContract(ir, undefined, { build: 'two\nlines' })).toThrow(
+			/build must be a single-line string/,
+		);
 	});
 
 	it('narrows tables to the selected fields plus the primary key, as a valid IR', () => {
@@ -96,18 +113,84 @@ describe('applyClientContract', () => {
 		expect(order.projections.upsert).not.toBeNull();
 	});
 
-	it("keeps a computed attribute's inputs and a kept sync profile's scope attributes", () => {
+	it("keeps a computed attribute's inputs, whether named plainly or as a string", () => {
 		const { ir: narrowed } = applyClientContract(spike(), { select: { Order: ['points'] } });
 		const order = table(narrowed, 'Order');
-		// points = Math.round((amount || 0) * (status == 'open' ? 10 : 25)); my-orders scopes by customerId.
+		// points = Math.round((amount || 0) * (status == 'open' ? 10 : 25))
 		expect(order.attributes.map((attribute) => attribute.name).sort()).toEqual([
 			'amount',
-			'customerId',
 			'id',
 			'points',
 			'status',
 		]);
-		expect(order.omitted).toBeUndefined();
+		expect(order.omitted).toEqual([{ name: 'customerId', readOnly: false }]);
+
+		const people = buildSchemaIR({
+			tables: [
+				{
+					tableName: 'Person',
+					primaryKey: 'id',
+					attributes: [
+						{ name: 'id', type: 'ID', isPrimaryKey: true },
+						{ name: 'first-name', type: 'String' },
+						{ name: 'last\u00e9', type: 'String' },
+						{ name: 'nickname', type: 'String' },
+						{
+							name: 'label',
+							type: 'String',
+							computed: { from: () => '' },
+							computedFromExpression: 'this[\'first-name\'] + " " + this["last\\u00e9"]',
+						},
+					],
+				},
+			],
+		});
+		const person = table(
+			applyClientContract(people, { select: { Person: ['label'] } }).ir,
+			'Person',
+		);
+		expect(person.attributes.map((attribute) => attribute.name)).toEqual([
+			'id',
+			'first-name',
+			'last\u00e9',
+			'label',
+		]);
+	});
+
+	it('never lets a sync profile change add or remove a selected field', () => {
+		const narrow = { select: { Order: ['amount'] } };
+		const before = applyClientContract(spike(), narrow).ir;
+		assertSchemaIR(before);
+		// my-orders scopes Order by customerId, which the contract leaves out: still a valid profile.
+		expect(before.profiles.map((profile) => profile.name)).toEqual(['my-orders']);
+		expect(table(before, 'Order').attributes.map((attribute) => attribute.name)).toEqual([
+			'id',
+			'amount',
+		]);
+
+		// The server adds a table to my-orders: the profile no longer applies, the fields stay.
+		const tables = [
+			...spikeTables(),
+			{
+				tableName: 'Payment',
+				primaryKey: 'id',
+				attributes: [
+					{ name: 'id', type: 'ID', isPrimaryKey: true },
+					{ name: 'customerId', type: 'ID', indexed: {} },
+				],
+			},
+		];
+		const profiles = spikeProfiles();
+		profiles.profiles['my-orders'].tables.push('Payment');
+		const after = applyClientContract(buildSchemaIR({ tables, syncProfiles: profiles }), narrow);
+		expect(after.ir.profiles).toEqual([]);
+		expect(after.diagnostics.map((diagnostic) => diagnostic.profile)).toContain('my-orders');
+		const { profiles: _, ...orderAfter } = table(after.ir, 'Order');
+		const { profiles: __, ...orderBefore } = table(before, 'Order');
+		expect(orderAfter).toEqual(orderBefore);
+		expect(buildContractManifest(after.ir, { platform: 'swift' }).hash).toBe(
+			buildContractManifest(before, { platform: 'swift' }).hash,
+		);
 	});
 
 	it('leaves out a sync profile that covers a table the contract does not select', () => {
@@ -172,6 +255,103 @@ describe('applyClientContract', () => {
 		expect(() =>
 			applyClientContract(spike(), { select: { Product: '*', 'data.Product': ['name'] } }),
 		).toThrow(/data\.Product is selected twice/);
+	});
+
+	describe('a table embedding a narrowed table', () => {
+		const embedding = () =>
+			buildSchemaIR({
+				tables: [
+					{
+						tableName: 'Product',
+						primaryKey: 'id',
+						attributes: [
+							{ name: 'id', type: 'ID', isPrimaryKey: true },
+							{ name: 'name', type: 'String' },
+							{ name: 'secret', type: 'String' },
+						],
+					},
+					{
+						tableName: 'Order',
+						primaryKey: 'id',
+						attributes: [
+							{ name: 'id', type: 'ID', isPrimaryKey: true },
+							{ name: 'product', type: 'Product' },
+							{ name: 'history', type: 'array', elements: { type: 'Product' } },
+							{ name: 'note', type: 'String' },
+						],
+					},
+					{
+						tableName: 'Shipment',
+						primaryKey: 'id',
+						attributes: [
+							{ name: 'id', type: 'ID', isPrimaryKey: true },
+							{ name: 'order', type: 'Order' },
+						],
+					},
+				],
+				types: new Map([
+					['Product', { table: 'Product', database: 'data', attributes: [] }],
+					['Order', { table: 'Order', database: 'data', attributes: [] }],
+				]),
+			});
+		const narrow = { select: { Product: ['name'], Order: '*', Shipment: '*' } };
+
+		it('keeps the embedding attributes out of every write, transitively, with a warning', () => {
+			const { ir: narrowed, diagnostics } = applyClientContract(embedding(), narrow);
+			assertSchemaIR(narrowed);
+			const order = table(narrowed, 'Order');
+			expect(order.projections.unwritable).toEqual(['product', 'history']);
+			// The upsert path: no full replacement.
+			expect(order.projections.upsert).toBeNull();
+			// The patch and insert paths: neither body carries the embedded value.
+			expect(order.projections.patch.map((field) => field.name)).toEqual(['note']);
+			expect(order.projections.insert.map((field) => field.name)).toEqual(['id', 'note']);
+			// Still read.
+			expect(order.projections.record.map((field) => field.name)).toContain('product');
+			const shipment = table(narrowed, 'Shipment');
+			expect(shipment.projections.unwritable).toEqual(['order']);
+			expect(shipment.projections.patch).toEqual([]);
+			expect(
+				diagnostics
+					.filter((diagnostic) => diagnostic.code === 'CONTRACT_EMBEDDED_UNWRITABLE')
+					.map((diagnostic) => `${diagnostic.table}.${diagnostic.attribute}`),
+			).toEqual(['Order.product', 'Order.history', 'Shipment.order']);
+		});
+
+		it('generates no upsert or patch that could send the narrowed value', () => {
+			const { ir: narrowed } = applyClientContract(embedding(), narrow);
+			const swift =
+				emitSwiftPackage(narrowed).find((file) => file.path.endsWith('Models.swift'))?.content ??
+				'';
+			const order = swift.slice(swift.indexOf('public struct Order: '));
+			expect(order).toContain(
+				'throw HarperEncodingError.replacementUnsupported(type: "Order", attribute: "product")',
+			);
+			const patch = order.slice(order.indexOf('public struct Patch'));
+			expect(patch).toContain('public var note: String?');
+			expect(patch).not.toContain('product');
+			expect(patch).not.toContain('history');
+			const kotlin =
+				emitKotlinModule(narrowed).find((file) => file.path.endsWith('Models.kt'))?.content ?? '';
+			const kotlinOrder = kotlin.slice(kotlin.indexOf('public data class Order('));
+			expect(kotlinOrder).toContain(
+				'throw HarperEncodingError.ReplacementUnsupported("Order", "product")',
+			);
+			const kotlinPatch = kotlinOrder.slice(
+				kotlinOrder.indexOf('public data class Patch('),
+				kotlinOrder.indexOf('public companion object'),
+			);
+			expect(kotlinPatch).not.toContain('product');
+		});
+
+		it('stays writable when the embedded table is selected whole', () => {
+			const { ir: whole, diagnostics } = applyClientContract(embedding(), {
+				select: { Product: '*', Order: '*' },
+			});
+			expect(table(whole, 'Order').projections.unwritable).toEqual([]);
+			expect(table(whole, 'Order').projections.upsert).not.toBeNull();
+			expect(diagnostics).toEqual([]);
+		});
 	});
 
 	it('refuses a field that embeds a table the contract does not select', () => {

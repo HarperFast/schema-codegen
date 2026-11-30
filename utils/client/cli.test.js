@@ -43,10 +43,10 @@ describe('schema-codegen CLI', () => {
 		return name;
 	};
 
-	it('generates Swift and Kotlin from an IR file, then reports nothing to do', () => {
+	it('generates Swift and Kotlin from an IR file, then reports nothing to do', async () => {
 		writeIR('ir.json');
 		expect(
-			run([
+			await run([
 				'generate-client',
 				'--ir',
 				'ir.json',
@@ -69,7 +69,7 @@ describe('schema-codegen CLI', () => {
 		expect(stdout.join('')).toContain(`wrote ${path.join('ios', 'Package.swift')}`);
 		stdout = [];
 		expect(
-			run([
+			await run([
 				'generate-client',
 				'--ir',
 				'ir.json',
@@ -84,36 +84,74 @@ describe('schema-codegen CLI', () => {
 		expect(stdout.join('')).toBe('generated files are up to date\n');
 	});
 
-	it('exits 2 with a message for bad input', () => {
+	it('exits 2 with a message for bad input', async () => {
 		fs.writeFileSync(path.join(directory, 'bad.json'), '{"irVersion": 7}');
-		expect(run(['generate-client', '--ir', 'bad.json', '--swift', 'ios'])).toBe(2);
+		expect(await run(['generate-client', '--ir', 'bad.json', '--swift', 'ios'])).toBe(2);
 		expect(stderr.join('')).toContain('irVersion');
-		expect(run(['generate-client', '--ir', 'missing.json', '--swift', 'ios'])).toBe(2);
-		expect(run(['generate-client', '--ir', 'bad.json'])).toBe(2);
-		expect(run(['generate-client', '--swfit', 'ios'])).toBe(2);
-		expect(run(['explode'])).toBe(2);
-		expect(run([])).toBe(2);
+		expect(await run(['generate-client', '--ir', 'missing.json', '--swift', 'ios'])).toBe(2);
+		expect(await run(['generate-client', '--ir', 'bad.json'])).toBe(2);
+		expect(await run(['generate-client', '--swfit', 'ios'])).toBe(2);
+		expect(await run(['explode'])).toBe(2);
+		expect(await run([])).toBe(2);
 	});
 
-	it('diffs two IRs and exits 1 only when an axis in --fail-on breaks', () => {
+	it('narrows the packages to a client contract and records it in their manifests', async () => {
+		writeIR('ir.json');
+		fs.writeFileSync(
+			path.join(directory, 'harper-contract.yaml'),
+			'app: com.example.shop\nbuild: "1.0"\nselect:\n  Order: [status]\n',
+		);
+		const argv = ['generate-client', '--ir', 'ir.json', '--swift', 'ios', '--kotlin', 'android'];
+		expect(await run([...argv, '--contract', 'harper-contract.yaml', '--build', '2.0 (9)'])).toBe(
+			0,
+		);
+		expect(stderr.join('')).toContain('warning: sync profile "storefront" covers data.Product');
+		const swiftManifest = JSON.parse(
+			fs.readFileSync(path.join(directory, 'ios', 'harper-contract.json'), 'utf8'),
+		);
+		expect(swiftManifest).toMatchObject({
+			app: 'com.example.shop',
+			platform: 'swift',
+			build: '2.0 (9)',
+		});
+		expect(swiftManifest.tables.map((/** @type {any} */ table) => table.name)).toEqual(['Order']);
+		const kotlinManifest = JSON.parse(
+			fs.readFileSync(path.join(directory, 'android', 'harper-contract.json'), 'utf8'),
+		);
+		expect(kotlinManifest).toMatchObject({ platform: 'kotlin', hash: swiftManifest.hash });
+		const models = fs.readFileSync(
+			path.join(directory, 'ios', 'Sources', 'HarperModels', 'Models.swift'),
+			'utf8',
+		);
+		expect(models).toContain('public struct Order: ');
+		expect(models).not.toContain('public struct Product: ');
+
+		stderr = [];
+		fs.writeFileSync(path.join(directory, 'harper-contract.yaml'), 'select:\n  Order: [stauts]\n');
+		expect(await run([...argv, '--contract', 'harper-contract.yaml'])).toBe(2);
+		expect(stderr.join('')).toContain('"stauts" is not a field of data.Order');
+		expect(await run([...argv, '--contract', 'missing.yaml'])).toBe(2);
+	});
+
+	it('diffs two IRs and exits 1 only when an axis in --fail-on breaks', async () => {
 		const before = writeIR('before.json');
 		const added = spikeTables();
 		added[0].attributes.push({ name: 'sku', type: 'String', nullable: false });
 		const after = writeIR('after.json', added);
 
-		expect(run(['diff', before, before])).toBe(0);
+		expect(await run(['diff', before, before])).toBe(0);
 		expect(stdout.join('')).toContain('read: identical, write: identical, storage: identical');
 		stdout = [];
-		expect(run(['diff', before, after])).toBe(1);
+		expect(await run(['diff', before, after])).toBe(1);
 		expect(stdout.join('')).toContain('breaks write: data.Product.sku added');
-		expect(run(['diff', before, after, '--fail-on', 'read,storage'])).toBe(0);
-		expect(run(['diff', before, after, '--fail-on', 'sideways'])).toBe(2);
+		expect(await run(['diff', before, after, '--fail-on', 'read,storage'])).toBe(0);
+		expect(await run(['diff', before, after, '--fail-on', 'sideways'])).toBe(2);
 	});
 
-	it('prints the diff as JSON', () => {
+	it('prints the diff as JSON', async () => {
 		const before = writeIR('before.json');
 		stdout = [];
-		expect(run(['diff', before, before, '--json'])).toBe(0);
+		expect(await run(['diff', before, before, '--json'])).toBe(0);
 		expect(JSON.parse(stdout.join('')).compatibility).toEqual({
 			read: 'identical',
 			write: 'identical',

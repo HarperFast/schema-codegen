@@ -213,7 +213,7 @@ public enum HarperEncodingError: Error, Sendable, Hashable, CustomStringConverti
 	public var description: String {
 		switch self {
 		case .replacementUnsupported(let type, let attribute):
-			return "\(type) cannot be replaced in full: \(attribute) has no client write contract yet; use a patch"
+			return "\(type) cannot be replaced in full: this client cannot send \(attribute); use a patch"
 		}
 	}
 }
@@ -480,7 +480,7 @@ public struct HarperTableSchema: Sendable, Hashable {
 	public let versionColumn: String
 	/// The overflow column holding undeclared attributes as JSON; `nil` on `@sealed` tables.
 	public let extraColumn: String?
-	/// Whether the record can be replaced in full (`PUT`); false when an attribute has no client write contract.
+	/// Whether the record can be replaced in full (`PUT`); false when the client cannot send one of its writable attributes (a Blob, or one its contract leaves out).
 	public let replaceable: Bool
 	public let columns: [HarperColumn]
 

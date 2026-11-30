@@ -1,5 +1,6 @@
 /** @typedef {import('harperdb').Table} Table */
 import { dbTypePrefix } from './dbTypePrefix.js';
+import { deprecationOf, deprecationText } from './deprecation.js';
 import { escapeSingleQuoted } from './escapeSingleQuoted.js';
 import { isNullable } from './isNullable.js';
 import { mapType } from './mapType.js';
@@ -25,6 +26,8 @@ export function generateInterface(table) {
 		const type = mapType(attribute);
 		const primaryKey = !!attribute.isPrimaryKey;
 		const nullable = !primaryKey && isNullable(attribute);
+		const deprecation = deprecationOf(attribute);
+		if (deprecation) code += `\t${deprecatedTag(deprecationText(deprecation))}\n`;
 		code += `\t${safeKey(attribute.name)}${nullable ? '?' : ''}: ${type};\n`;
 		if (primaryKey) {
 			primaryKeys.push(attribute.name);
@@ -53,4 +56,13 @@ export function generateInterface(table) {
 	}
 
 	return code;
+}
+
+/**
+ * @param {string} text
+ * @returns {string} a single-line `@deprecated` doc comment the text cannot close early
+ */
+function deprecatedTag(text) {
+	const body = text.replace(/\*\//g, '* /');
+	return `/** @deprecated${body ? ` ${body}` : ''} */`;
 }

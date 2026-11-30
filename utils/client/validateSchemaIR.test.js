@@ -198,6 +198,36 @@ describe('assertSchemaIR', () => {
 			(ir) => (ir.profiles[0].schemaHash = ir.schemaHash),
 			/profiles\[0\]\.schemaHash: does not match/,
 		],
+		[
+			'a deprecation that is not { reason, sunset }',
+			(ir) => (ir.tables[0].attributes[1].deprecated = { reason: 7 }),
+			/attributes\[1\]\.deprecated: expected \{ reason, sunset \}/,
+		],
+		[
+			'a nested deprecation that is not an object',
+			(ir) => (ir.types[0].attributes[0].deprecated = true),
+			/types\[0\]\.attributes\[0\]\.deprecated: expected/,
+		],
+		[
+			'an omitted attribute that is also stored',
+			(ir) => (ir.tables[0].omitted = [{ name: ir.tables[0].attributes[1].name, readOnly: false }]),
+			/omitted\[0\]: ".*" is also an attribute/,
+		],
+		[
+			'an omitted attribute without readOnly',
+			(ir) => (ir.tables[0].omitted = [{ name: 'gone' }]),
+			/omitted\[0\]: expected \{ name, readOnly \}/,
+		],
+		[
+			'a writable omitted attribute on a table still replaceable in full',
+			(ir) => (ir.tables[1].omitted = [{ name: 'gone', readOnly: false }]),
+			/tables\[1\]\.projections\.upsert: must be null exactly when/,
+		],
+		[
+			'an omitted attribute the hash does not cover',
+			(ir) => (ir.tables[0].omitted = [{ name: 'gone', readOnly: true }]),
+			/tables\[0\]\.hash: does not match the table/,
+		],
 	];
 	it.each(corruptions)('rejects %s', (_, corrupt, message) => {
 		const ir = validIR();

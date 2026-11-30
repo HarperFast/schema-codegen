@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getLogger } from '../logger.js';
 import { buildSchemaIR } from './buildSchemaIR.js';
+import { applyClientContract, loadClientContractFile } from './clientContract.js';
 import {
 	findStaleGeneratedFiles,
 	publishClientOutputs,
@@ -45,6 +46,11 @@ export async function regenerateClient(tables, options) {
 			);
 		}
 	}
+	const generatesPackages = Boolean(options.swift || options.kotlin);
+	const contractDocument =
+		options.contract && generatesPackages
+			? await loadClientContractFile(path.resolve(base, options.contract))
+			: undefined;
 	if (options.signal?.aborted) return undefined;
 
 	const ir = buildSchemaIR({
@@ -79,7 +85,11 @@ export async function regenerateClient(tables, options) {
 		}
 	}
 
-	const outputs = renderClientOutputs(ir, options);
+	const client = generatesPackages ? applyClientContract(ir, contractDocument) : undefined;
+	for (const diagnostic of client?.diagnostics ?? []) {
+		logger?.warn?.(`@harperfast/schema-codegen: ${diagnostic.message}`);
+	}
+	const outputs = renderClientOutputs(ir, options, client);
 	const swiftManifest = options.swift
 		? path.resolve(base, options.swift, 'Package.swift')
 		: undefined;

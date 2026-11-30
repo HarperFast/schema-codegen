@@ -44,8 +44,8 @@ describe('client outputs', () => {
 			scaffold: false,
 			target: 'ir',
 		});
-		expect(outputs.filter((output) => output.target === 'swift')).toHaveLength(4);
-		expect(outputs.filter((output) => output.target === 'kotlin')).toHaveLength(4);
+		expect(outputs.filter((output) => output.target === 'swift')).toHaveLength(5);
+		expect(outputs.filter((output) => output.target === 'kotlin')).toHaveLength(5);
 		expect(fs.readdirSync(directory)).toEqual([]);
 	});
 

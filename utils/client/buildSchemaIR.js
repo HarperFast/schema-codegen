@@ -1,4 +1,5 @@
 /** @import { IRAffinity, IRAttribute, IRDiagnostic, IRNestedAttribute, IRObjectType, IRProfile, IRProjections, IRRelation, IRStorage, IRTable, IRType, SchemaIR } from './irTypes.js' */
+import { deprecationOf } from '../deprecation.js';
 import { isNullable } from '../isNullable.js';
 import { singularize } from '../singularize.js';
 import { hashContracts, hashProfile } from './contractHash.js';
@@ -109,11 +110,13 @@ export function buildSchemaIR({ tables: sourceTables, types, syncProfiles, previ
 		for (const source of pending.attributes) {
 			if (!source?.name || source.relationship) continue;
 			const type = toType(source, context, { table: name, attribute: source.name });
+			const deprecated = deprecationOf(source);
 			attributes.push({
 				name: source.name,
 				type,
 				nullable: source.nullable !== false || holdsBlob(type),
 				...(source.description ? { description: String(source.description) } : {}),
+				...(deprecated ? { deprecated } : {}),
 			});
 		}
 		objectTypes.set(name, {
@@ -216,6 +219,7 @@ function describeTable(source, context) {
 				}
 			: null;
 		const type = toType(attribute, context, where);
+		const deprecated = deprecationOf(attribute);
 		const nullable =
 			computed || serverManaged === 'derived'
 				? true
@@ -232,6 +236,7 @@ function describeTable(source, context) {
 			computed,
 			readOnly: Boolean(serverManaged || computed),
 			...(attribute.description ? { description: String(attribute.description) } : {}),
+			...(deprecated ? { deprecated } : {}),
 		});
 	}
 
@@ -464,6 +469,8 @@ function containsBlob(type, objectTypes, tablesByKey, visiting = new Set()) {
  * The defineTable projections over stored attributes, with Blob-bearing attributes kept out of
  * every write: the transport has no blob contract yet, so a write could only delete or corrupt one.
  * For the same reason a Blob-bearing attribute is optional on read whatever its schema nullability.
+ * A table a client contract narrowed has no full replacement when it omits a writable attribute:
+ * the client never holds that attribute, so a `PUT` would erase it.
  * @param {IRTable} table
  * @param {Map<string, IRObjectType>} objectTypes
  * @param {Map<string, IRTable>} tablesByKey
@@ -504,7 +511,7 @@ export function projectionsOf(table, objectTypes, tablesByKey, diagnostics) {
 			optional: attribute.primaryKey || attribute.nullable,
 		})),
 		upsert:
-			unwritable.length > 0
+			unwritable.length > 0 || table.omitted?.some((attribute) => !attribute.readOnly)
 				? null
 				: writable.map((attribute) => ({
 						name: attribute.name,

@@ -1,13 +1,23 @@
-/** @import { IRAttribute, IRNestedAttribute, IRObjectType, IRProfile, IRTable, IRType, SchemaIR } from './irTypes.js' */
+/** @import { IRAttribute, IRDeprecation, IRNestedAttribute, IRObjectType, IRProfile, IRTable, IRType, SchemaIR } from './irTypes.js' */
+/** @import { ContractManifest } from './contractManifest.js' */
+import { deprecationText } from '../deprecation.js';
+import {
+	buildContractManifest,
+	MANIFEST_FILE,
+	serializeContractManifest,
+} from './contractManifest.js';
 import {
 	commentLines,
+	declaredAttributeNames,
 	generatedHeader,
 	readRuntimeSource,
 	recursiveValueEdges,
+	replacementBlocker,
 	swiftString,
 } from './emitSupport.js';
 import {
 	allocateMemberNames,
+	createNameAllocator,
 	escapeSwiftIdentifier,
 	reservedMemberNames,
 	reservedProfileNames,
@@ -52,6 +62,14 @@ const MODULE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  */
 
 /**
+ * What the generated package's contract manifest records beside the IR it is generated from.
+ * @typedef {Object} ContractOptions
+ * @property {string | null} [app]
+ * @property {string | null} [build]
+ * @property {string} [schemaHash] the full schema's hash when the IR was narrowed
+ */
+
+/**
  * @typedef {Object} SwiftContext
  * @property {Map<string, IRObjectType>} typesByName
  * @property {Map<string, IRTable>} tablesByKey
@@ -59,12 +77,13 @@ const MODULE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  */
 
 /**
- * Renders a Swift package (manifest, runtime, schema and models) from a schema IR.
- * @param {SchemaIR} ir
- * @param {{ module?: string }} [options]
+ * Renders a Swift package (package manifest, runtime, schema, models and the client's contract
+ * manifest) from a schema IR.
+ * @param {SchemaIR} ir the IR to generate, narrowed by the client's contract when it has one
+ * @param {{ module?: string, contract?: ContractOptions }} [options]
  * @returns {EmittedFile[]}
  */
-export function emitSwiftPackage(ir, { module = 'HarperModels' } = {}) {
+export function emitSwiftPackage(ir, { module = 'HarperModels', contract = {} } = {}) {
 	assertSchemaIR(ir);
 	if (!MODULE_NAME.test(module)) {
 		throw new Error(`swiftModule "${module}" must be a Swift identifier`);
@@ -83,14 +102,20 @@ export function emitSwiftPackage(ir, { module = 'HarperModels' } = {}) {
 	};
 	const header = generatedHeader(ir);
 	const sources = `Sources/${module}`;
+	const manifest = buildContractManifest(ir, { ...contract, platform: 'swift' });
 	return [
 		{ path: 'Package.swift', content: packageManifest(module), scaffold: true },
+		{ path: MANIFEST_FILE, content: serializeContractManifest(manifest), scaffold: false },
 		{
 			path: `${sources}/HarperRuntime.swift`,
 			content: header + readRuntimeSource('HarperRuntime.swift'),
 			scaffold: false,
 		},
-		{ path: `${sources}/HarperSchema.swift`, content: header + schemaSource(ir), scaffold: false },
+		{
+			path: `${sources}/HarperSchema.swift`,
+			content: header + schemaSource(ir, manifest),
+			scaffold: false,
+		},
 		{
 			path: `${sources}/Models.swift`,
 			content: header + modelsSource(ir, context),
@@ -163,8 +188,11 @@ function docComment(lines, indent) {
  * @typedef {Object} SwiftProperty
  * @property {string} raw the attribute name
  * @property {string} name the escaped Swift identifier
+ * @property {string} storage the stored property generated code reads and writes: the property
+ *   itself, or a private one behind a deprecated property, so generated code raises no warnings
  * @property {string} type the property type, optional marker included
  * @property {boolean} optional
+ * @property {IRDeprecation | undefined} deprecated
  */
 
 /**
@@ -173,17 +201,76 @@ function docComment(lines, indent) {
  * @param {string} ownerTypeName
  * @param {SwiftContext} context
  * @param {boolean} optional
+ * @param {Map<string, string>} storageNames deprecated attribute → its private stored property
  * @returns {SwiftProperty}
  */
-function propertyOf(attribute, identifier, ownerTypeName, context, optional) {
+function propertyOf(attribute, identifier, ownerTypeName, context, optional, storageNames) {
 	const boxed = context.boxedEdges.has(`${ownerTypeName}#${attribute.name}`);
 	const base = swiftType(attribute.type, context, boxed);
+	const name = escapeSwiftIdentifier(identifier);
 	return {
 		raw: attribute.name,
-		name: escapeSwiftIdentifier(identifier),
+		name,
+		storage: storageNames.get(attribute.name) ?? name,
 		type: optional ? `${base}?` : base,
 		optional,
+		deprecated: attribute.deprecated,
 	};
+}
+
+/**
+ * Private stored properties for deprecated attributes: the public property forwards to one, so the
+ * generated initializers and encoders never touch a deprecated declaration. Names avoid every
+ * member of the type, so adding one never renames a public member.
+ * @param {(IRAttribute | IRNestedAttribute)[]} attributes
+ * @param {Map<string, string>} names attribute → member identifier
+ * @param {string} ownerTypeName
+ * @returns {Map<string, string>}
+ */
+function storageNamesOf(attributes, names, ownerTypeName) {
+	const deprecated = attributes.filter((attribute) => attribute.deprecated);
+	if (deprecated.length === 0) return new Map();
+	const allocator = createNameAllocator([
+		...reservedMemberNames(ownerTypeName),
+		...names.values(),
+		'id',
+	]);
+	return new Map(
+		deprecated.map((attribute) => [
+			attribute.name,
+			allocator.claim(`_${/** @type {string} */ (names.get(attribute.name))}`),
+		]),
+	);
+}
+
+/**
+ * @param {IRDeprecation} deprecation
+ * @returns {string}
+ */
+function availability(deprecation) {
+	const message = deprecationText(deprecation);
+	return message
+		? `@available(*, deprecated, message: ${swiftString(message)})`
+		: '@available(*, deprecated)';
+}
+
+/**
+ * A property declaration; a deprecated one is a computed property over its private storage.
+ * @param {SwiftProperty} property
+ * @param {'var' | 'let'} keyword
+ * @param {string} indent
+ * @returns {string}
+ */
+function declaration(property, keyword, indent) {
+	if (!property.deprecated)
+		return `${indent}public ${keyword} ${property.name}: ${property.type}\n`;
+	let source = `${indent}${availability(property.deprecated)}\n`;
+	source +=
+		keyword === 'var'
+			? `${indent}public var ${property.name}: ${property.type} {\n${indent}\tget { self.${property.storage} }\n${indent}\tset { self.${property.storage} = newValue }\n${indent}}\n`
+			: `${indent}public var ${property.name}: ${property.type} { self.${property.storage} }\n`;
+	source += `${indent}private ${keyword} ${property.storage}: ${property.type}\n`;
+	return source;
 }
 
 /**
@@ -200,7 +287,7 @@ function initializer(properties, indent, trailing = []) {
 		...trailing,
 	];
 	const assignments = properties.map(
-		(property) => `${indent}\tself.${property.name} = ${property.name}\n`,
+		(property) => `${indent}\tself.${property.storage} = ${property.name}\n`,
 	);
 	return `${indent}public init(${parameters.join(', ')}) {\n${assignments.join('')}`;
 }
@@ -214,8 +301,8 @@ function encodeAssignments(properties, indent) {
 	return properties
 		.map((property) =>
 			property.optional
-				? `${indent}if let value = self.${property.name} { row[${swiftString(property.raw)}] = value.harperValue }\n`
-				: `${indent}row[${swiftString(property.raw)}] = self.${property.name}.harperValue\n`,
+				? `${indent}if let value = self.${property.storage} { row[${swiftString(property.raw)}] = value.harperValue }\n`
+				: `${indent}row[${swiftString(property.raw)}] = self.${property.storage}.harperValue\n`,
 		)
 		.join('');
 }
@@ -244,6 +331,7 @@ function tableModel(table, context) {
 		reservedMemberNames(typeName),
 	);
 	const identifierOf = (/** @type {string} */ raw) => /** @type {string} */ (names.get(raw));
+	const storageNames = storageNamesOf(table.attributes, names, typeName);
 	const attributesByName = new Map(
 		table.attributes.map((attribute) => [attribute.name, attribute]),
 	);
@@ -255,13 +343,11 @@ function tableModel(table, context) {
 			typeName,
 			context,
 			field.optional,
+			storageNames,
 		),
 	);
 	const recordByName = new Map(record.map((property) => [property.raw, property]));
-	const declared = [
-		...table.attributes.map((attribute) => attribute.name),
-		...table.relations.map((relation) => relation.name),
-	];
+	const declared = declaredAttributeNames(table);
 	const sealed = table.storage.extraColumn === null;
 	const typeLabel = swiftString(typeName);
 
@@ -286,13 +372,12 @@ function tableModel(table, context) {
 			lines.flatMap((line) => commentLines(line)),
 			'\t',
 		);
-		const keyword = patchable.has(attribute.name) ? 'var' : 'let';
-		source += `\tpublic ${keyword} ${property.name}: ${property.type}\n`;
+		source += declaration(property, patchable.has(attribute.name) ? 'var' : 'let', '\t');
 	}
 	source += '\tpublic let _version: Double?\n';
 	if (!sealed) source += '\tpublic var _extra: [String: HarperValue]\n';
 	if (identifiable && primaryKey && primaryKey.name !== 'id') {
-		source += `\tpublic var id: ${primaryKey.type} { self.${primaryKey.name} }\n`;
+		source += `\tpublic var id: ${primaryKey.type} { self.${primaryKey.storage} }\n`;
 	}
 
 	const trailing = [
@@ -307,7 +392,7 @@ function tableModel(table, context) {
 	source += '\tpublic init(row: HarperRow, version: Double?) throws {\n';
 	for (const property of record) {
 		const call = property.optional ? 'harperOptional' : 'harperRequired';
-		source += `\t\tself.${property.name} = try row.${call}(${swiftString(property.raw)}, of: ${typeLabel})\n`;
+		source += `\t\tself.${property.storage} = try row.${call}(${swiftString(property.raw)}, of: ${typeLabel})\n`;
 	}
 	source += '\t\tself._version = version\n';
 	if (!sealed) source += '\t\tself._extra = row.harperExtra(excluding: Self.declaredAttributes)\n';
@@ -323,7 +408,7 @@ function tableModel(table, context) {
 
 	source += '\tpublic func encodeUpsertRow() throws -> HarperRow {\n';
 	if (table.projections.upsert === null) {
-		source += `\t\tthrow HarperEncodingError.replacementUnsupported(type: ${typeLabel}, attribute: ${swiftString(table.projections.unwritable[0])})\n`;
+		source += `\t\tthrow HarperEncodingError.replacementUnsupported(type: ${typeLabel}, attribute: ${swiftString(replacementBlocker(table))})\n`;
 	} else {
 		const upsert = table.projections.upsert.map(
 			(field) => /** @type {SwiftProperty} */ (recordByName.get(field.name)),
@@ -342,11 +427,12 @@ function tableModel(table, context) {
 				typeName,
 				context,
 				field.optional,
+				storageNames,
 			),
 		);
 		source += '\n\t/// The insert (`POST`) body; without a primary key the server assigns one.\n';
 		source += '\tpublic struct New: HarperWritable {\n';
-		for (const property of insert) source += `\t\tpublic var ${property.name}: ${property.type}\n`;
+		for (const property of insert) source += declaration(property, 'var', '\t\t');
 		if (!sealed) source += '\t\tpublic var _extra: [String: HarperValue]\n';
 		source += `\n${initializer(insert, '\t\t', sealed ? [] : ['_extra: [String: HarperValue] = [:]'])}`;
 		if (!sealed) source += '\t\t\tself._extra = _extra\n';
@@ -367,6 +453,7 @@ function tableModel(table, context) {
 				typeName,
 				context,
 				true,
+				storageNames,
 			),
 		);
 		const clearable = table.projections.clearable;
@@ -380,11 +467,13 @@ function tableModel(table, context) {
 		if (clearable.length > 0) {
 			source += '\t\tpublic enum Field: String, Sendable, Hashable {\n';
 			for (const raw of clearable) {
+				const deprecated = attributesByName.get(raw)?.deprecated;
+				if (deprecated) source += `\t\t\t${availability(deprecated)}\n`;
 				source += `\t\t\tcase ${escapeSwiftIdentifier(/** @type {string} */ (caseNames.get(identifierOf(raw))))} = ${swiftString(raw)}\n`;
 			}
 			source += '\t\t}\n\n';
 		}
-		for (const property of patch) source += `\t\tpublic var ${property.name}: ${property.type}\n`;
+		for (const property of patch) source += declaration(property, 'var', '\t\t');
 		if (clearable.length > 0) source += '\t\tpublic var clear: Set<Field>\n';
 		source += `\n${initializer(patch, '\t\t', clearable.length > 0 ? ['clear: Set<Field> = []'] : [])}`;
 		if (clearable.length > 0) source += '\t\t\tself.clear = clear\n';
@@ -410,6 +499,7 @@ function objectModel(type, context) {
 		type.attributes.map((attribute) => attribute.name),
 		reservedMemberNames(type.typeName),
 	);
+	const storageNames = storageNamesOf(type.attributes, names, type.typeName);
 	const properties = type.attributes.map((attribute) =>
 		propertyOf(
 			attribute,
@@ -417,6 +507,7 @@ function objectModel(type, context) {
 			type.typeName,
 			context,
 			attribute.nullable,
+			storageNames,
 		),
 	);
 	const typeLabel = swiftString(type.typeName);
@@ -425,7 +516,7 @@ function objectModel(type, context) {
 	source += `\tprivate static let declaredAttributes: Set<String> = [${type.attributes.map((attribute) => swiftString(attribute.name)).join(', ')}]\n\n`;
 	type.attributes.forEach((attribute, index) => {
 		source += docComment(commentLines(attribute.description), '\t');
-		source += `\tpublic var ${properties[index].name}: ${properties[index].type}\n`;
+		source += declaration(properties[index], 'var', '\t');
 	});
 	source += '\tpublic var _extra: [String: HarperValue]\n';
 	source += `\n${initializer(properties, '\t', ['_extra: [String: HarperValue] = [:]'])}`;
@@ -433,7 +524,7 @@ function objectModel(type, context) {
 	source += '\tpublic init(row: HarperRow) throws {\n';
 	for (const property of properties) {
 		const call = property.optional ? 'harperOptional' : 'harperRequired';
-		source += `\t\tself.${property.name} = try row.${call}(${swiftString(property.raw)}, of: ${typeLabel})\n`;
+		source += `\t\tself.${property.storage} = try row.${call}(${swiftString(property.raw)}, of: ${typeLabel})\n`;
 	}
 	source += '\t\tself._extra = row.harperExtra(excluding: Self.declaredAttributes)\n\t}\n\n';
 	source += '\tpublic func encodeRow() -> HarperRow {\n';
@@ -482,9 +573,10 @@ function tableSchemaLiteral(table) {
 
 /**
  * @param {SchemaIR} ir
+ * @param {ContractManifest} manifest
  * @returns {string}
  */
-function schemaSource(ir) {
+function schemaSource(ir, manifest) {
 	const profileNames = allocateMemberNames(
 		ir.profiles.map((profile) => profile.name),
 		[...PROFILE_RESERVED, ...reservedProfileNames(ir)],
@@ -500,6 +592,8 @@ function schemaSource(ir) {
 	source += `\tpublic static let irVersion = ${ir.irVersion}\n`;
 	source += `\t/// The wire and storage contract hash of every table below.\n`;
 	source += `\tpublic static let hash = ${swiftString(ir.schemaHash)}\n`;
+	source += `\t/// The hash of this client's contract manifest (\`${MANIFEST_FILE}\`): the fields it reads, filters on and writes.\n`;
+	source += `\tpublic static let manifestHash = ${swiftString(manifest.hash)}\n`;
 	source += `\tpublic static let tables: [HarperTableSchema] = [${ir.tables.map((table) => `${table.typeName}.schema`).join(', ')}]\n`;
 	source += `\tpublic static let recordTypes: [any HarperRecord.Type] = [${ir.tables.map((table) => `${table.typeName}.self`).join(', ')}]\n`;
 	source += `\t/// The valid sync profiles from \`sync.yaml\`.\n`;

@@ -94,7 +94,7 @@ public sealed class HarperDecodingError(message: String) : Exception(message) {
 public sealed class HarperEncodingError(message: String) : Exception(message) {
 	/** A full replacement (`PUT`) would delete or corrupt this attribute; update the record with a patch instead. */
 	public class ReplacementUnsupported(public val type: String, public val attribute: String) :
-		HarperEncodingError("$type cannot be replaced in full: $attribute has no client write contract yet; use a patch")
+		HarperEncodingError("$type cannot be replaced in full: this client cannot send $attribute; use a patch")
 }
 
 /** Converts one Kotlin type to and from a `HarperValue`. */
@@ -306,7 +306,7 @@ public data class HarperTableSchema(
 	public val versionColumn: String,
 	/** The overflow column holding undeclared attributes as JSON; `null` on `@sealed` tables. */
 	public val extraColumn: String?,
-	/** Whether the record can be replaced in full (`PUT`); false when an attribute has no client write contract. */
+	/** Whether the record can be replaced in full (`PUT`); false when the client cannot send one of its writable attributes (a Blob, or one its contract leaves out). */
 	public val replaceable: Boolean,
 	public val columns: List<HarperColumn>,
 )

@@ -38,12 +38,18 @@ describe('published package', () => {
 		const api = await import(new URL(main, import.meta.url).href);
 		expect(Object.keys(api).sort()).toEqual([
 			'IR_VERSION',
+			'MANIFEST_VERSION',
+			'applyClientContract',
 			'assertSchemaIR',
+			'buildContractManifest',
 			'buildSchemaIR',
 			'diffSchemaIR',
 			'emitKotlinModule',
 			'emitSwiftPackage',
+			'hashContractManifest',
+			'narrowSchemaIR',
 			'normalizeSyncProfiles',
+			'parseClientContract',
 		]);
 	});
 });

@@ -757,6 +757,19 @@ describe('deprecation', () => {
 		});
 	});
 
+	it('keeps a Date sunset as its UTC day', () => {
+		const tables = deprecationTables();
+		tables[0].attributes.find((/** @type {any} */ a) => a.name === 'name').deprecated = {
+			reason: 'renamed',
+			sunset: new Date('2027-06-30T00:00:00Z'),
+		};
+		const ir = buildSchemaIR({ tables, types: deprecationTypes() });
+		expect(ir.tables[0].attributes.find((a) => a.name === 'name')?.deprecated).toEqual({
+			reason: 'renamed',
+			sunset: '2027-06-30',
+		});
+	});
+
 	it('is metadata: it changes no contract hash', () => {
 		const plain = deprecationTables();
 		for (const attribute of plain[0].attributes) delete attribute.deprecated;

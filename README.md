@@ -325,7 +325,8 @@ npx @harperfast/schema-codegen schema check previous-schema.json client/harper-s
 
 - a directory: every contract manifest under it (each `harper-contract-manifest.json`, and any
   other `.json` file that is one) counts as live. Every `.json` file under it must parse, so a
-  corrupt manifest fails the check rather than dropping a build. Manifests with the same contents
+  corrupt manifest fails the check rather than dropping a build; `node_modules`, dot-files,
+  dot-directories and `tsconfig`/`jsconfig` files are skipped. Manifests with the same contents
   share a contract;
 - a JSON file, or a `file:` or `http(s):` URL, holding a registry of contracts in this read format:
 

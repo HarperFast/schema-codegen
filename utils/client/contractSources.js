@@ -9,6 +9,8 @@ const KNOWN_STATUSES = new Set(['active', 'retired']);
 const LOOPBACK_HOSTS = new Set(['localhost', '[::1]']);
 const INVALID_URL = '<invalid URL>';
 const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+/** Config files that allow comments, so they need not parse as JSON. */
+const JSONC_CONFIG = /^(?:tsconfig|jsconfig)(?:\..+)?\.json$/i;
 
 /**
  * A build that ships a contract.
@@ -240,7 +242,8 @@ export function contractsFromManifests(manifests) {
  * Every contract manifest under a directory, in path order, following symbolic links. Every `.json`
  * file must parse, since a corrupt one could be a live build's manifest. A file named
  * `harper-contract-manifest.json` must be a valid manifest; another is read as one only when it has
- * a `manifestVersion` and `tables`. `node_modules` and dot-directories are skipped.
+ * a `manifestVersion` and `tables`. `node_modules`, dot-files, dot-directories and
+ * `tsconfig`/`jsconfig` files (`JSONC_CONFIG`) are skipped.
  * @param {string} directory
  * @returns {{ manifest: ContractManifest, origin: string }[]}
  */
@@ -265,6 +268,7 @@ function readManifestDirectory(directory) {
 				continue;
 			}
 			if (!stat.isFile() || path.extname(name).toLowerCase() !== '.json') continue;
+			if (JSONC_CONFIG.test(name)) continue;
 			if (name === MANIFEST_FILE) {
 				const manifest = readJSON(location);
 				assertContractManifest(manifest, location);

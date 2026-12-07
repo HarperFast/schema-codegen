@@ -43,6 +43,9 @@ describe('contract sources', () => {
 		write(`android/${MANIFEST_FILE}`, serializeContractManifest(kotlin));
 		write('shop-2.0.manifest.json', `\uFEFF${serializeContractManifest(newer)}`);
 		write('package.json', { name: 'not-a-manifest' });
+		write('tsconfig.json', '{\n\t// comments are allowed here\n}');
+		write('tsconfig.build.json', '{ /* and here */ }');
+		write('.eslintrc.json', '{ // and in dot-files\n}');
 		write(`node_modules/x/${MANIFEST_FILE}`, { manifestVersion: 1, tables: 'skipped' });
 		const { contracts, warnings } = await loadContracts('.', { cwd: directory });
 		expect(warnings).toEqual([]);

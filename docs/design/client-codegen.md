@@ -550,7 +550,8 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
   every `.json` file must parse, after a leading byte-order mark is stripped, since a build may
   name its manifest `<app>-<build>.manifest.json`; every `harper-contract-manifest.json` must be
   valid, and other `.json` files count when they have `manifestVersion` and `tables`;
-  `node_modules` and dot-directories skipped; an empty result is an error), a JSON file holding one manifest or a registry array, a `file:` URL, or an
+  `node_modules`, dot-files, dot-directories and `tsconfig`/`jsconfig` files, which allow
+  comments, are skipped; an empty result is an error), a JSON file holding one manifest or a registry array, a `file:` URL, or an
   `http(s):` URL answering with the registry read format
   `[{ hash, manifest, builds: [{ app, platform, build, publishedAt }], liveDevices, lastSeen, status, reasonCode, reason }]`.
   In a directory, a link whose target is missing, and a `harper-contract-manifest.json` that is
@@ -576,7 +577,8 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
 `@deprecated(reason:)` is a GraphQL-spec directive; Harper keeps it on the attribute as
 `deprecated: { reason, sunset }`. The IR copies it to table and nested attributes as
 `deprecated: { reason: string | null, sunset: string | null }` (`true` and a bare reason string are
-accepted), present only on deprecated attributes. Like `description` it is metadata: no hash
+accepted, and a `Date` sunset becomes its UTC day, `YYYY-MM-DD`), present only on deprecated
+attributes. Like `description` it is metadata: no hash
 covers it, because it changes nothing a device stores or sends. Emitters annotate it:
 
 - Swift: `@available(*, deprecated, message:)` on the property, its `New`/`Patch` counterparts, and

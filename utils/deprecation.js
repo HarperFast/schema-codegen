@@ -21,11 +21,13 @@ export function deprecationOf(attribute) {
 
 /**
  * @param {unknown} value
- * @returns {string | null}
+ * @returns {string | null} a `Date` as its UTC day, `YYYY-MM-DD`, the form a sunset takes
  */
 function textOf(value) {
 	if (typeof value === 'string') return value.trim() === '' ? null : value;
-	if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString();
+	if (value instanceof Date && !Number.isNaN(value.getTime())) {
+		return value.toISOString().slice(0, 10);
+	}
 	return null;
 }
 

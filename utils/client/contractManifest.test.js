@@ -14,6 +14,7 @@ import {
 	MANIFEST_VERSION,
 	serializeContractManifest,
 } from './contractManifest.js';
+import { GENERATOR } from './generator.js';
 
 /**
  * Generates a client the way the component and CLI do, from freshly built live-table fixtures.
@@ -52,7 +53,8 @@ describe('buildContractManifest', () => {
 			app: 'com.example.shop',
 			platform: 'swift',
 			build: '3.1 (40)',
-			generator: '@harperfast/schema-codegen@test',
+			// The codegen that wrote the manifest, not the one that wrote the IR.
+			generator: GENERATOR,
 			irVersion: 1,
 			schemaHash: buildSchemaIR({ tables: spikeTables(), syncProfiles: spikeProfiles() })
 				.schemaHash,

@@ -1,5 +1,6 @@
 /** @import { IRType, SchemaIR } from './irTypes.js' */
 import { hashCanonical } from './canonicalHash.js';
+import { GENERATOR } from './generator.js';
 import { compareText } from './syncProfiles.js';
 
 /**
@@ -99,7 +100,8 @@ export function buildContractManifest(ir, { platform, app = null, build = null, 
 		app,
 		platform,
 		build,
-		generator: ir.generator ?? null,
+		// The codegen that wrote this manifest, which may be newer than the one that wrote the IR.
+		generator: GENERATOR,
 		irVersion: ir.irVersion,
 		schemaHash: schemaHash ?? ir.schemaHash,
 		tables,

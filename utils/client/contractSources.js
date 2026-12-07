@@ -7,6 +7,8 @@ import { assertContractManifest, hashContractManifest, MANIFEST_FILE } from './c
 const FETCH_TIMEOUT_MS = 30_000;
 const KNOWN_STATUSES = new Set(['active', 'retired']);
 const LOOPBACK_HOSTS = new Set(['localhost', '[::1]']);
+const INVALID_URL = '<invalid URL>';
+const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 
 /**
  * A build that ships a contract.
@@ -48,8 +50,9 @@ const LOOPBACK_HOSTS = new Set(['localhost', '[::1]']);
  */
 export async function loadContracts(input, { cwd, fetch = globalThis.fetch, authorization }) {
 	const source = input.trim();
-	if (/^https?:\/\//i.test(source)) {
+	if (/^https?:/i.test(source)) {
 		const label = redactURL(source);
+		if (label === INVALID_URL) throw new Error('cannot fetch contracts from an invalid URL');
 		if (authorization && !sendsCredentialsSafely(source)) {
 			throw new Error(
 				`refusing to send credentials to ${label} over plain HTTP: use https, or a loopback address`,
@@ -60,7 +63,7 @@ export async function loadContracts(input, { cwd, fetch = globalThis.fetch, auth
 	let location;
 	if (/^file:/i.test(source)) {
 		location = fileURLToPath(source);
-	} else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(source)) {
+	} else if (/^[a-z][a-z0-9+.-]+:/i.test(source)) {
 		throw new Error(
 			`cannot read contracts from ${redactURL(source)}: expected a directory, a file, or an http(s) or file URL`,
 		);
@@ -150,9 +153,14 @@ export function parseContractRegistry(value, origin) {
 		if (
 			entry.lastSeen !== undefined &&
 			entry.lastSeen !== null &&
-			(typeof entry.lastSeen !== 'string' || Number.isNaN(Date.parse(entry.lastSeen)))
+			(typeof entry.lastSeen !== 'string' ||
+				!ISO_DATE_TIME.test(entry.lastSeen) ||
+				Number.isNaN(Date.parse(entry.lastSeen)))
 		) {
 			throw new Error(`contract registry entry ${where} has a lastSeen that is not a timestamp`);
+		}
+		if (entry.status !== undefined && entry.status !== null && typeof entry.status !== 'string') {
+			throw new Error(`contract registry entry ${where} has a status that is not text`);
 		}
 		const status = textOrNull(entry.status) ?? 'active';
 		if (!KNOWN_STATUSES.has(status)) {
@@ -248,13 +256,11 @@ function readManifestDirectory(directory) {
 		for (const name of names) {
 			const location = path.join(current, name);
 			const stat = fs.statSync(location, { throwIfNoEntry: false });
-			if (!stat) {
-				if (name === MANIFEST_FILE)
-					throw new Error(`cannot read ${location}: its link target is missing`);
-				continue;
-			}
+			if (name === 'node_modules' || name.startsWith('.')) continue;
+			if (!stat) throw new Error(`cannot read ${location}: its link target is missing`);
+			if (name === MANIFEST_FILE && !stat.isFile()) throw new Error(`${location} is not a file`);
 			if (stat.isDirectory()) {
-				if (name !== 'node_modules' && !name.startsWith('.')) walk(location);
+				walk(location);
 				continue;
 			}
 			if (!stat.isFile() || path.extname(name).toLowerCase() !== '.json') continue;
@@ -320,8 +326,17 @@ async function fetchJSON(url, label, fetch, authorization) {
 		await response.body?.cancel().catch(() => {});
 		throw new Error(`cannot fetch contracts from ${label}: HTTP ${response.status}`);
 	}
+	let text;
 	try {
-		return await response.json();
+		text = await response.text();
+	} catch (error) {
+		const reason = /** @type {Error} */ (error).name === 'TimeoutError' ? 'timed out' : 'failed';
+		throw new Error(`cannot fetch contracts from ${label}: reading the response ${reason}`, {
+			cause: error,
+		});
+	}
+	try {
+		return JSON.parse(text);
 	} catch (error) {
 		throw new Error(`contracts from ${label} are not JSON`, { cause: error });
 	}
@@ -350,7 +365,7 @@ function redactURL(url) {
 		const parsed = new URL(url);
 		return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
 	} catch {
-		return '<invalid URL>';
+		return INVALID_URL;
 	}
 }
 

@@ -93,6 +93,16 @@ describe('contract sources', () => {
 			`${path.join(root, 'edited', MANIFEST_FILE)}: the manifest's contents hash to ${newer.hash}, not ${swift.hash}; checking its contents`,
 		]);
 
+		fs.symlinkSync(path.join(directory, 'gone'), path.join(root, 'ios-1.0'));
+		await expect(loadContracts(root, { cwd: '/' })).rejects.toThrow(
+			`cannot read ${path.join(root, 'ios-1.0')}: its link target is missing`,
+		);
+		fs.rmSync(path.join(root, 'ios-1.0'));
+		fs.mkdirSync(path.join(root, 'empty', MANIFEST_FILE), { recursive: true });
+		await expect(loadContracts(root, { cwd: '/' })).rejects.toThrow(
+			`${path.join(root, 'empty', MANIFEST_FILE)} is not a file`,
+		);
+		fs.rmSync(path.join(root, 'empty'), { recursive: true });
 		write(`root/android/${MANIFEST_FILE}`, '{');
 		await expect(loadContracts(root, { cwd: '/' })).rejects.toThrow(
 			`cannot read ${path.join(root, 'android', MANIFEST_FILE)}`,
@@ -191,6 +201,26 @@ describe('contract sources', () => {
 		await expect(fetching(() => new Response('{'))).rejects.toThrow(
 			new Error(`contracts from ${label} are not JSON`),
 		);
+		const broken = new ReadableStream({
+			pull(controller) {
+				controller.error(new Error(`reset by ${url}`));
+			},
+		});
+		await expect(fetching(() => new Response(broken))).rejects.toThrow(
+			new Error(`cannot fetch contracts from ${label}: reading the response failed`),
+		);
+		/** @type {string[]} */
+		const fetched = [];
+		await expect(
+			loadContracts('https:/registry.example.com/ContractRegistry?token=abc', {
+				cwd: directory,
+				fetch: async (input) => {
+					fetched.push(String(input));
+					return new Response('[]');
+				},
+			}),
+		).rejects.toThrow(`contract registry ${label} lists no contracts`);
+		expect(fetched).toHaveLength(1);
 		await expect(
 			loadContracts('ftp://reader:secret@example.com/x?token=abc', { cwd: directory }),
 		).rejects.toThrow(/^cannot read contracts from ftp:\/\/example\.com\/x: /);
@@ -245,7 +275,10 @@ describe('contract sources', () => {
 			manifest: { ...newer, tables: newer.tables.map((table) => ({ ...table, write: [] })) },
 		};
 		expect(() => parseContractRegistry([tampered], 'r')).toThrow('does not hash to');
-		for (const lastSeen of ['', 'yesterday', 7]) {
+		expect(() => parseContractRegistry([{ ...entry, status: 0 }], 'r')).toThrow(
+			'has a status that is not text',
+		);
+		for (const lastSeen of ['', 'yesterday', '2026', 7]) {
 			expect(() => parseContractRegistry([{ ...entry, lastSeen }], 'r')).toThrow(
 				'has a lastSeen that is not a timestamp',
 			);

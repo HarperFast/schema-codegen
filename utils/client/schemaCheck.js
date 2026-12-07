@@ -7,7 +7,6 @@ import { diffSchemaIR } from './diffSchemaIR.js';
 const IDENTIFIER_TOKEN = /[A-Za-z_$][A-Za-z0-9_$]*/g;
 const QUOTES = new Set(["'", '"', '`']);
 
-/** Summaries of changes the diff also reports one by one. */
 const DERIVED_KINDS = new Set(['embeddedTableChanged', 'contractChanged']);
 const SHIM_KINDS = new Set(['attributeBecameReadOnly', 'computedChanged', 'serverManagedChanged']);
 /** A client that does not select a new required attribute cannot send it either. */
@@ -69,13 +68,14 @@ const NULLABLE_KINDS = new Set(['attributeBecameNullable', 'nestedAttributeBecam
  * @typedef {Object} TableView
  * @property {Map<string, ManifestField>} read
  * @property {Set<string>} write
- * @property {Set<string>} readPairs the old and new nested types its read fields reach, as `pairKey`
- * @property {Set<string>} writtenPairs the same, through its writable fields
+ * @property {Map<string, Map<string, ManifestField>>} readPairs the pairs of old and new nested
+ *   types (`pairKey`) its read fields reach, with the members the build has in each
+ * @property {Map<string, Map<string, ManifestField>>} writtenPairs the same, through its writable
+ *   fields
  *
  * @typedef {Object} ContractView
  * @property {RegisteredContract} contract
  * @property {Map<string, TableView>} tables
- * @property {Map<string, Map<string, ManifestField>>} types
  */
 
 /**
@@ -218,8 +218,9 @@ function classify(change, location, view) {
 			break;
 		case 'member': {
 			const pair = pairKey(location.from, location.to);
-			shipped = view.types.get(location.from)?.get(location.member);
-			reads = table.readPairs.has(pair);
+			const members = table.readPairs.get(pair);
+			shipped = members?.get(location.member);
+			reads = members !== undefined;
 			writes = table.writtenPairs.has(pair);
 			subject = location.from;
 			// A build generated without the member never reads or sends it, so only its becoming
@@ -234,6 +235,9 @@ function classify(change, location, view) {
 	}
 	let relevant = change.breaks.filter((axis) => (axis === 'write' ? writes : reads));
 	if (NULLABLE_KINDS.has(change.kind) && shipped?.optional) {
+		relevant = relevant.filter((axis) => axis !== 'read');
+	}
+	if (change.kind === 'elementBecameNullable' && shipped && elementsNullable(shipped, change)) {
 		relevant = relevant.filter((axis) => axis !== 'read');
 	}
 	if (REMOVAL_KINDS.has(change.kind) && reads) {
@@ -397,10 +401,14 @@ function namesRead(expression) {
 		index++;
 		while (index < expression.length && expression[index] !== quote) {
 			if (quote === '`' && expression.startsWith('${', index)) {
-				const close = expression.indexOf('}', index);
-				const end = close === -1 ? expression.length : close;
-				code += ` ${expression.slice(index + 2, end)} `;
-				index = end + 1;
+				let depth = 1;
+				let end = index + 2;
+				for (; end < expression.length && depth > 0; end++) {
+					if (expression[end] === '{') depth++;
+					else if (expression[end] === '}') depth--;
+				}
+				code += ` ${expression.slice(index + 2, depth === 0 ? end - 1 : end)} `;
+				index = end;
 				continue;
 			}
 			if (expression[index] === '\\') index++;
@@ -472,52 +480,66 @@ function locate(change, { fromTables, toTables, fromTypes, toTypes }) {
  */
 function viewOf(contract, { fromTables, toTables, fromTypes, toTypes }) {
 	const { manifest } = contract;
-	const types = new Map(
-		manifest.types.map((type) => [
-			type.name,
-			new Map(type.attributes.map((attribute) => [attribute.name, attribute])),
-		]),
-	);
+	const shippedTypes = new Map(manifest.types.map((type) => [type.name, type.attributes]));
 	/**
-	 * Adds the pairs of old and new nested types a field reaches, through the members the build has.
+	 * Adds the pairs of old and new nested types a field reaches, walking the build's own type
+	 * beside them, since a type may have been renamed since the build, and the members the build
+	 * has in each pair.
+	 * @param {IRType} shipped the field's type in the build
 	 * @param {IRType | undefined} before
 	 * @param {IRType | undefined} after
-	 * @param {Set<string>} reached
+	 * @param {Map<string, Map<string, ManifestField>>} reached
+	 * @param {Set<string>} visited
 	 */
-	const reach = (before, after, reached) => {
-		if (before?.kind === 'array') {
-			reach(before.element, after?.kind === 'array' ? after.element : undefined, reached);
+	const reach = (shipped, before, after, reached, visited) => {
+		if (shipped.kind === 'array' && before?.kind === 'array') {
+			const next = after?.kind === 'array' ? after.element : undefined;
+			reach(shipped.element, before.element, next, reached, visited);
 			return;
 		}
-		if (before?.kind !== 'object') return;
+		if (shipped.kind !== 'object' || before?.kind !== 'object') return;
 		const to = after?.kind === 'object' ? after.type : '';
+		const step = JSON.stringify([shipped.type, before.type, to]);
+		if (visited.has(step)) return;
+		visited.add(step);
 		const pair = pairKey(before.type, to);
-		if (reached.has(pair)) return;
-		reached.add(pair);
-		const shipped = types.get(before.type);
-		const next = new Map(
-			(toTypes.get(to)?.attributes ?? []).map((attribute) => [attribute.name, attribute.type]),
-		);
-		for (const attribute of fromTypes.get(before.type)?.attributes ?? []) {
-			if (shipped?.has(attribute.name)) reach(attribute.type, next.get(attribute.name), reached);
+		const members = shippedTypes.get(shipped.type) ?? [];
+		const known = reached.get(pair) ?? new Map();
+		reached.set(pair, known);
+		for (const member of members) {
+			const previous = known.get(member.name);
+			if (!previous || (previous.optional && !member.optional)) known.set(member.name, member);
+		}
+		const fromMembers = memberTypes(fromTypes.get(before.type));
+		const toMembers = memberTypes(toTypes.get(to));
+		for (const member of members) {
+			reach(
+				member.type,
+				fromMembers.get(member.name),
+				toMembers.get(member.name),
+				reached,
+				visited,
+			);
 		}
 	};
-	const typeOf = (/** @type {IRTable | undefined} */ schema, /** @type {string} */ name) =>
-		schema?.attributes.find((attribute) => attribute.name === name)?.type;
 	/** @type {Map<string, TableView>} */
 	const tables = new Map();
 	for (const table of manifest.tables) {
 		const key = tableKey(table);
+		const fromFields = memberTypes(fromTables.get(key));
+		const toFields = memberTypes(toTables.get(key));
 		const write = new Set(table.write);
-		/** @type {Set<string>} */
-		const readPairs = new Set();
-		/** @type {Set<string>} */
-		const writtenPairs = new Set();
+		/** @type {Map<string, Map<string, ManifestField>>} */
+		const readPairs = new Map();
+		/** @type {Map<string, Map<string, ManifestField>>} */
+		const writtenPairs = new Map();
+		const readVisits = new Set();
+		const writeVisits = new Set();
 		for (const field of table.read) {
-			const before = typeOf(fromTables.get(key), field.name);
-			const after = typeOf(toTables.get(key), field.name);
-			reach(before, after, readPairs);
-			if (write.has(field.name)) reach(before, after, writtenPairs);
+			const before = fromFields.get(field.name);
+			const after = toFields.get(field.name);
+			reach(field.type, before, after, readPairs, readVisits);
+			if (write.has(field.name)) reach(field.type, before, after, writtenPairs, writeVisits);
 		}
 		tables.set(key, {
 			read: new Map(table.read.map((field) => [field.name, field])),
@@ -526,7 +548,31 @@ function viewOf(contract, { fromTables, toTables, fromTypes, toTypes }) {
 			writtenPairs,
 		});
 	}
-	return { contract, tables, types };
+	return { contract, tables };
+}
+
+/**
+ * @param {{ attributes: { name: string, type: IRType }[] } | undefined} holder a table or type
+ * @returns {Map<string, IRType>}
+ */
+function memberTypes(holder) {
+	return new Map((holder?.attributes ?? []).map((attribute) => [attribute.name, attribute.type]));
+}
+
+/**
+ * Whether the build already reads the elements an `elementBecameNullable` change concerns as
+ * nullable: those of the array at the change's path, below any `[]` steps after the field.
+ * @param {ManifestField} shipped
+ * @param {SchemaChange} change
+ * @returns {boolean}
+ */
+function elementsNullable(shipped, change) {
+	let type = shipped.type;
+	for (let steps = (change.path?.match(/(\[\])+$/)?.[0].length ?? 0) / 2; steps > 0; steps--) {
+		if (type.kind !== 'array') return false;
+		type = type.element;
+	}
+	return type.kind === 'array' && type.elementNullable;
 }
 
 /**

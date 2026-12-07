@@ -458,6 +458,7 @@ describe('checkSchemaAgainstContracts', () => {
 			);
 		expect(shimmed("this['title']").replaces).toEqual(['title']);
 		expect(shimmed('`${title}`').replaces).toEqual(['title']);
+		expect(shimmed('`${ {a: title}.a }`').replaces).toEqual(['title']);
 		expect(shimmed(`"this['title']"`).replaces).toEqual([]);
 		expect(shimmed("'title'")).toMatchObject({
 			status: 'shim',
@@ -580,6 +581,85 @@ describe('checkSchemaAgainstContracts', () => {
 					reason: 'it can write Address',
 				}),
 			],
+		});
+	});
+	it("follows the build's own types when a type was renamed after it shipped", () => {
+		const build = manifestOf(coverageIR(), { select: { Customer: ['address'] } });
+		/** @param {(attributes: any[]) => any[]} shape */
+		const asLocation = (shape) =>
+			coverageIR((tables, types) => {
+				named(tables[0].attributes, 'address').type = 'Location';
+				types.set('Location', {
+					attributes: shape(
+						types.get('Address').attributes.map((/** @type {any} */ a) => ({ ...a })),
+					),
+				});
+			});
+		const renamed = asLocation((attributes) => attributes);
+		const removed = asLocation((attributes) => attributes.slice(1));
+		expect(checkSchemaAgainstContracts(coverageIR(), renamed, live([build])).status).toBe('safe');
+		expect(
+			changeOf(
+				checkSchemaAgainstContracts(renamed, removed, live([build])),
+				'nestedAttributeRemoved',
+			),
+		).toMatchObject({
+			path: 'address.street',
+			status: 'breaking',
+			contracts: [expect.objectContaining({ breaks: ['read'] })],
+		});
+	});
+
+	it('judges a nested member by what the build has on the path that reaches the change', () => {
+		/**
+		 * @param {Map<string, any>} types
+		 * @param {string} name
+		 * @param {boolean} zip
+		 */
+		const define = (types, name, zip) =>
+			types.set(name, {
+				attributes: [
+					...types.get('Address').attributes.map((/** @type {any} */ a) => ({ ...a })),
+					...(zip ? [{ name: 'zip', type: 'String' }] : []),
+				],
+			});
+		/**
+		 * @param {string} billing
+		 */
+		const schema = (billing) =>
+			coverageIR((tables, types) => {
+				define(types, 'Location', true);
+				define(types, 'NoZip', false);
+				tables[0].attributes.push(
+					{ name: 'billing', type: billing },
+					{ name: 'shipping', type: 'Location' },
+				);
+			});
+		const build = manifestOf(schema('Address'), { select: { Customer: ['billing', 'shipping'] } });
+		const report = checkSchemaAgainstContracts(schema('Location'), schema('NoZip'), live([build]));
+		expect(changeOf(report, 'nestedAttributeRemoved')).toMatchObject({
+			path: 'billing.zip',
+			status: 'safe',
+		});
+	});
+
+	it('spares a build that reads list elements as nullable when they become nullable', () => {
+		/** @param {boolean} nullable */
+		const tags = (nullable) =>
+			coverageIR((tables) => {
+				named(tables[0].attributes, 'tags').elements.nullable = nullable;
+			});
+		const nullableBuild = manifestOf(tags(true), { select: { Customer: ['tags'] } });
+		const requiredBuild = manifestOf(tags(false), { select: { Customer: ['tags'] } });
+		const report = checkSchemaAgainstContracts(
+			tags(false),
+			tags(true),
+			live([nullableBuild, requiredBuild]),
+		);
+		expect(changeOf(report, 'elementBecameNullable', 'tags')).toMatchObject({
+			status: 'breaking',
+			liveDevices: 2,
+			contracts: [expect.objectContaining({ hash: requiredBuild.hash, breaks: ['read'] })],
 		});
 	});
 });

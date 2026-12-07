@@ -138,6 +138,17 @@ function checkValidated(manifest, ir, date) {
 				...table.projections.patch,
 			].map((field) => field.name),
 		);
+		const sent = new Set(selected.write);
+		const unsent = table.projections.insert.filter(
+			(field) => !field.optional && !sent.has(field.name),
+		);
+		for (const field of sent.size > 0 ? unsent : []) {
+			report('warning', 'INSERT_REJECTED', {
+				...tableWhere,
+				attribute: field.name,
+				message: `${tableName}.${field.name} is required on insert and this client does not send it, so its inserts into ${tableName} are rejected`,
+			});
+		}
 		for (const field of selected.write) {
 			if (!attributes.has(field) || writable.has(field)) continue;
 			report('error', 'FIELD_NOT_WRITABLE', {

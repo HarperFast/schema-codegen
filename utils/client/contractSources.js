@@ -237,9 +237,10 @@ export function contractsFromManifests(manifests) {
 }
 
 /**
- * Every contract manifest under a directory, in path order, following symbolic links. A file named
- * `harper-contract-manifest.json` must be a valid manifest; another JSON file is read as one only
- * when it has a `manifestVersion` and `tables`. `node_modules` and dot-directories are skipped.
+ * Every contract manifest under a directory, in path order, following symbolic links. Every `.json`
+ * file must parse, since a corrupt one could be a live build's manifest. A file named
+ * `harper-contract-manifest.json` must be a valid manifest; another is read as one only when it has
+ * a `manifestVersion` and `tables`. `node_modules` and dot-directories are skipped.
  * @param {string} directory
  * @returns {{ manifest: ContractManifest, origin: string }[]}
  */
@@ -270,12 +271,7 @@ function readManifestDirectory(directory) {
 				found.push({ manifest, origin: location });
 				continue;
 			}
-			let value;
-			try {
-				value = JSON.parse(fs.readFileSync(location, 'utf8'));
-			} catch {
-				continue;
-			}
+			const value = readJSON(location);
 			if (!looksLikeManifest(value)) continue;
 			assertContractManifest(value, location);
 			found.push({ manifest: value, origin: location });
@@ -375,7 +371,7 @@ function redactURL(url) {
  */
 function readJSON(file) {
 	try {
-		return JSON.parse(fs.readFileSync(file, 'utf8'));
+		return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 	} catch (error) {
 		throw new Error(`cannot read ${file}: ${/** @type {Error} */ (error).message}`, {
 			cause: error,

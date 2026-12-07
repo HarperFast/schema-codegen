@@ -41,9 +41,8 @@ describe('contract sources', () => {
 	it('reads every manifest under a directory as live, sharing a contract per hash', async () => {
 		write(`ios/${MANIFEST_FILE}`, serializeContractManifest(swift));
 		write(`android/${MANIFEST_FILE}`, serializeContractManifest(kotlin));
-		write('shop-2.0-ios.json', serializeContractManifest(newer));
+		write('shop-2.0.manifest.json', `\uFEFF${serializeContractManifest(newer)}`);
 		write('package.json', { name: 'not-a-manifest' });
-		write('broken.json', '{');
 		write(`node_modules/x/${MANIFEST_FILE}`, { manifestVersion: 1, tables: 'skipped' });
 		const { contracts, warnings } = await loadContracts('.', { cwd: directory });
 		expect(warnings).toEqual([]);
@@ -63,6 +62,15 @@ describe('contract sources', () => {
 			},
 			expect.objectContaining({ hash: newer.hash, liveDevices: null }),
 		]);
+	});
+
+	it('refuses any JSON file in a directory that does not parse', async () => {
+		write('shop-2.0.manifest.json', serializeContractManifest(newer));
+		const manifest = write('shop-1.0.manifest.json', serializeContractManifest(swift).slice(0, 40));
+		await expect(loadContracts(directory, { cwd: '/' })).rejects.toThrow(`cannot read ${manifest}`);
+		fs.rmSync(manifest);
+		const other = write('notes.json', '{');
+		await expect(loadContracts(directory, { cwd: '/' })).rejects.toThrow(`cannot read ${other}`);
 	});
 
 	it('refuses a directory with no manifests and an invalid manifest in one', async () => {

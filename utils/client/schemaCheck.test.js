@@ -466,6 +466,65 @@ describe('checkSchemaAgainstContracts', () => {
 			message: `data.Product.name is now @deprecated and @computed(from: "'title'")`,
 		});
 	});
+	it('keeps a required field required through a shim that names a required replacement', () => {
+		/** @param {any[]} tables */
+		const requireName = (tables) => {
+			named(tables[0].attributes, 'name').nullable = false;
+		};
+		const before = irAt('active', requireName);
+		const reader = ['id', 'name', 'price'].reduce(
+			(manifest, field) => readOnlyField(manifest, 'Product', field),
+			manifestOf(before, OLDER),
+		);
+		const contracts = live([reader]);
+		/** @param {string} expression */
+		const check = (expression) =>
+			checkSchemaAgainstContracts(
+				before,
+				irAt('renamed', (tables) => {
+					requireName(tables);
+					named(tables[0].attributes, 'title').nullable = false;
+					named(tables[0].attributes, 'name').computedFromExpression = expression;
+				}),
+				contracts,
+			);
+		for (const expression of ['title', ' this.title ', "this['title']", 'this["title"]']) {
+			const report = check(expression);
+			expect(report.status).toBe('shim');
+			expect(report.changes.map((change) => change.kind)).not.toContain('attributeBecameNullable');
+		}
+		expect(changeOf(check("title ?? ''"), 'attributeBecameNullable', 'name')).toMatchObject({
+			status: 'breaking',
+			contracts: [expect.objectContaining({ breaks: ['read'] })],
+		});
+	});
+
+	it('warns when a field live contracts filter on loses its index', () => {
+		const unindexed = irAt('active', (tables) => {
+			delete named(tables[0].attributes, 'category').indexed;
+		});
+		const report = checkSchemaAgainstContracts(irAt('active'), unindexed, registry());
+		expect(report.status).toBe('safe');
+		expect(changeOf(report, 'indexChanged', 'category').status).toBe('safe');
+		expect(report.warnings).toEqual([
+			{
+				code: 'FILTER_NOT_INDEXED',
+				database: 'data',
+				table: 'Product',
+				attribute: 'category',
+				message: 'data.Product.category is no longer indexed, and live contracts filter on it',
+				contracts: [newer[0].hash],
+				liveDevices: 900,
+				builds: [expect.objectContaining({ build: '2.0', platform: 'swift' })],
+			},
+		]);
+		expect(checkSchemaAgainstContracts(unindexed, irAt('active'), registry()).warnings).toEqual([]);
+		expect(
+			checkSchemaAgainstContracts(irAt('active'), unindexed, registry({ olderStatus: null }))
+				.warnings,
+		).toHaveLength(1);
+	});
+
 	it('checks an entry of unknown status as live, whatever its device count', () => {
 		const contracts = parseContractRegistry(
 			[

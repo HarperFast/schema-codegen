@@ -26,8 +26,8 @@ generate-client  Writes a Swift package and/or Kotlin module from a schema IR fi
                  client's contract manifest; --contract narrows them to the fields it selects.
 diff             Compares two schema IR files; exits 1 when the change breaks an axis in --fail-on.
 contract check   Checks client contract manifests against a schema IR; exits 1 when a manifest
-                 selects a table or field the schema no longer serves, or one whose sunset date
-                 has arrived.
+                 selects a table or field the schema no longer serves, or one past its sunset
+                 date (UTC).
 schema check     Classifies a schema change against the live contracts in a directory of
                  manifests or a contract registry; exits 1 when it breaks any of them. An http(s)
                  registry is sent SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION as its Authorization header.
@@ -294,11 +294,13 @@ function formatSchemaCheck(report) {
 		for (const change of report.changes.filter((candidate) => candidate.status === status)) {
 			lines.push(`${STATUS_LABELS[status]}: ${change.message}`);
 			if (status === 'safe') continue;
-			const devices =
-				change.liveDevices === null ? '' : `${count(change.liveDevices, 'device')} on `;
 			const affected = change.contracts.filter((verdict) => verdict.status === status);
 			lines.push(
-				`  for ${devices}${change.builds.length > 0 ? `builds ${buildsText(change.builds)}` : `contracts ${affected.map((verdict) => verdict.hash.slice(0, 12)).join(', ')}`}`,
+				audienceText(
+					change.liveDevices,
+					change.builds,
+					affected.map((verdict) => verdict.hash),
+				),
 			);
 			for (const verdict of change.contracts) {
 				const what =
@@ -307,7 +309,28 @@ function formatSchemaCheck(report) {
 			}
 		}
 	}
+	for (const warning of report.warnings) {
+		lines.push(
+			`warning: ${warning.message}`,
+			audienceText(warning.liveDevices, warning.builds, warning.contracts),
+		);
+	}
 	return `${lines.join('\n')}\n`;
+}
+
+/**
+ * @param {number | null} liveDevices
+ * @param {import('./contractSources.js').ContractBuild[]} builds
+ * @param {string[]} hashes the contracts, named when no builds are known
+ * @returns {string}
+ */
+function audienceText(liveDevices, builds, hashes) {
+	const devices = liveDevices === null ? '' : `${count(liveDevices, 'device')} on `;
+	const who =
+		builds.length > 0
+			? `builds ${buildsText(builds)}`
+			: `contracts ${hashes.map((hash) => hash.slice(0, 12)).join(', ')}`;
+	return `  for ${devices}${who}`;
 }
 
 /**
@@ -355,7 +378,7 @@ function readIR(filePath) {
  */
 function parseIRFile(filePath) {
 	try {
-		return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+		return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
 	} catch (error) {
 		throw new Error(`cannot read schema IR ${filePath}: ${/** @type {Error} */ (error).message}`, {
 			cause: error,

@@ -2,6 +2,7 @@
 /** @import { BreakAxis, SchemaChange } from './diffSchemaIR.js' */
 /** @import { ContractBuild, RegisteredContract } from './contractSources.js' */
 /** @import { ManifestField } from './contractManifest.js' */
+import { computedServesNonNull } from './contractCheck.js';
 import { diffSchemaIR } from './diffSchemaIR.js';
 
 const IDENTIFIER_TOKEN = /[A-Za-z_$][A-Za-z0-9_$]*/g;
@@ -49,12 +50,23 @@ const NULLABLE_KINDS = new Set(['attributeBecameNullable', 'nestedAttributeBecam
  * @property {number | null} liveDevices
  * @property {ContractBuild[]} builds
  *
+ * @typedef {Object} CheckWarning a safe change that may still degrade live clients
+ * @property {'FILTER_NOT_INDEXED'} code an index was dropped from a field live contracts filter on
+ * @property {string} database
+ * @property {string} table
+ * @property {string} attribute
+ * @property {string} message
+ * @property {string[]} contracts the hashes of the live contracts concerned
+ * @property {number | null} liveDevices
+ * @property {ContractBuild[]} builds
+ *
  * @typedef {Object} SchemaCheck
  * @property {CheckStatus} status the worst status of any change
  * @property {string} fromHash
  * @property {string} toHash
  * @property {CheckedContract[]} contracts every contract considered, live or not
  * @property {CheckedChange[]} changes
+ * @property {CheckWarning[]} warnings
  */
 
 /**
@@ -67,6 +79,7 @@ const NULLABLE_KINDS = new Set(['attributeBecameNullable', 'nestedAttributeBecam
  *
  * @typedef {Object} TableView
  * @property {Map<string, ManifestField>} read
+ * @property {Set<string>} filter
  * @property {Set<string>} write
  * @property {Map<string, Map<string, ManifestField>>} readPairs the pairs of old and new nested
  *   types (`pairKey`) its read fields reach, with the members the build has in each
@@ -157,7 +170,44 @@ export function checkSchemaAgainstContracts(from, to, contracts) {
 			builds: contract.builds,
 		})),
 		changes,
+		warnings: filterWarnings(reported, schemas, views),
 	};
+}
+
+/**
+ * A dropped index breaks no decoding, but the clients that filter or sort on the field lose the
+ * index their queries rely on.
+ * @param {SchemaChange[]} changes
+ * @param {Schemas} schemas
+ * @param {ContractView[]} views the live contracts
+ * @returns {CheckWarning[]}
+ */
+function filterWarnings(changes, { toTables }, views) {
+	/** @type {CheckWarning[]} */
+	const warnings = [];
+	for (const change of changes) {
+		const { attribute } = change;
+		if (change.kind !== 'indexChanged' || attribute === undefined || change.path !== undefined) {
+			continue;
+		}
+		const key = tableKey({ database: change.database, name: change.table });
+		const current = toTables.get(key)?.attributes.find((field) => field.name === attribute);
+		if (!current || current.indexed) continue;
+		const filtering = views.filter((view) => view.tables.get(key)?.filter.has(attribute));
+		if (filtering.length === 0) continue;
+		const concerned = filtering.map((view) => view.contract);
+		warnings.push({
+			code: 'FILTER_NOT_INDEXED',
+			database: change.database,
+			table: change.table,
+			attribute,
+			message: `${change.database}.${change.table}.${attribute} is no longer indexed, and live contracts filter on it`,
+			contracts: concerned.map((contract) => contract.hash),
+			liveDevices: sumDevices(concerned),
+			builds: concerned.flatMap((contract) => contract.builds),
+		});
+	}
+	return warnings;
 }
 
 /**
@@ -261,7 +311,8 @@ function classify(change, location, view) {
 /**
  * Folds what diffSchemaIR reports for an attribute that became `@deprecated` and
  * `@computed(from:)` into one `attributeShimmed` change, naming the attributes added beside it that
- * its expression reads, and drops the summary changes.
+ * its expression reads, and drops the summary changes. A computed attribute that serves a non-null
+ * attribute (`computedServesNonNull`) has not become nullable.
  * @param {SchemaChange[]} changes
  * @param {Schemas} schemas
  * @returns {(SchemaChange & { replaces?: string[] })[]}
@@ -273,11 +324,7 @@ function foldShims(changes, { fromTables, toTables }) {
 	const result = [];
 	for (const change of changes) {
 		if (DERIVED_KINDS.has(change.kind)) continue;
-		if (
-			change.attribute === undefined ||
-			change.path !== undefined ||
-			!SHIM_KINDS.has(change.kind)
-		) {
+		if (change.attribute === undefined || change.path !== undefined) {
 			result.push(change);
 			continue;
 		}
@@ -286,6 +333,18 @@ function foldShims(changes, { fromTables, toTables }) {
 		const after = toTables.get(key);
 		const previous = before?.attributes.find((attribute) => attribute.name === change.attribute);
 		const current = after?.attributes.find((attribute) => attribute.name === change.attribute);
+		if (
+			change.kind === 'attributeBecameNullable' &&
+			after &&
+			current &&
+			computedServesNonNull(current, after)
+		) {
+			continue;
+		}
+		if (!SHIM_KINDS.has(change.kind)) {
+			result.push(change);
+			continue;
+		}
 		const expression = current?.computed?.from;
 		if (
 			!before ||
@@ -543,6 +602,7 @@ function viewOf(contract, { fromTables, toTables, fromTypes, toTypes }) {
 		}
 		tables.set(key, {
 			read: new Map(table.read.map((field) => [field.name, field])),
+			filter: new Set(table.filter),
 			write,
 			readPairs,
 			writtenPairs,

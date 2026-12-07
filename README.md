@@ -350,10 +350,13 @@ npx @harperfast/schema-codegen schema check previous-schema.json client/harper-s
 
   A registry contract is live unless its `status` is `retired`, or devices have used it but none
   is counted now (`liveDevices` is 0 and `lastSeen` is set). A contract no device has sent yet
-  stays live, since a build's contract is published before the build ships.
+  stays live, since a build's contract is published before the build ships. The check fails
+  (exit 2) rather than pass a change on a registry it cannot trust: an empty one, or an entry whose
+  manifest does not hash to its `hash`.
 
   An `http(s):` registry is sent the `SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION` environment variable,
-  when set, as its `Authorization` header, so credentials stay out of the command line and the URL:
+  when set, as its `Authorization` header, so credentials stay out of the command line and the URL.
+  It is sent only over `https:` or to a loopback address:
 
   ```bash
   SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION="Basic $(printf '%s' "$REGISTRY_USER:$REGISTRY_PASSWORD" | base64)" \

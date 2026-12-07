@@ -6,6 +6,7 @@ import { assertContractManifest, hashContractManifest, MANIFEST_FILE } from './c
 
 const FETCH_TIMEOUT_MS = 30_000;
 const KNOWN_STATUSES = new Set(['active', 'retired']);
+const LOOPBACK_HOSTS = new Set(['localhost', '[::1]']);
 
 /**
  * A build that ships a contract.
@@ -40,14 +41,20 @@ const KNOWN_STATUSES = new Set(['active', 'retired']);
  * Loads contracts from a directory of manifests, a manifest or registry JSON file, a `file:` URL,
  * or an `http(s):` URL that answers with the registry's read format. A manifest read from a file
  * counts as live, with no device count; builds whose manifests share a hash share a contract.
- * @param {string} source
+ * @param {string} input
  * @param {{ cwd: string, fetch?: typeof globalThis.fetch, authorization?: string }} options
  *   `authorization` is sent as the `Authorization` header of an `http(s):` request
  * @returns {Promise<ContractSource>}
  */
-export async function loadContracts(source, { cwd, fetch = globalThis.fetch, authorization }) {
+export async function loadContracts(input, { cwd, fetch = globalThis.fetch, authorization }) {
+	const source = input.trim();
 	if (/^https?:\/\//i.test(source)) {
 		const label = redactURL(source);
+		if (authorization && !sendsCredentialsSafely(source)) {
+			throw new Error(
+				`refusing to send credentials to ${label} over plain HTTP: use https, or a loopback address`,
+			);
+		}
 		return parseContractRegistry(await fetchJSON(source, label, fetch, authorization), label);
 	}
 	let location;
@@ -107,7 +114,9 @@ export function parseContractRegistry(value, origin) {
 	/** @type {string[]} */
 	const warnings = [];
 	if (value.length === 0) {
-		warnings.push(`contract registry ${origin} lists no contracts, so no change can break one`);
+		throw new Error(
+			`contract registry ${origin} lists no contracts; a registry that every change would pass is more likely misconfigured than empty`,
+		);
 	}
 	/** @type {Map<string, RegisteredContract>} */
 	const contracts = new Map();
@@ -123,13 +132,9 @@ export function parseContractRegistry(value, origin) {
 			throw new Error(`contract registry ${origin} lists ${entry.hash} twice`);
 		}
 		assertContractManifest(entry.manifest, where);
-		if (entry.manifest.hash !== entry.hash) {
-			warnings.push(
-				`contract registry entry ${entry.hash} carries the manifest of ${entry.manifest.hash}; checking that selection`,
-			);
-		} else if (hashContractManifest(entry.manifest) !== entry.hash) {
-			warnings.push(
-				`contract registry entry ${entry.hash} carries a manifest whose contents do not match its hash; checking that selection`,
+		if (entry.manifest.hash !== entry.hash || hashContractManifest(entry.manifest) !== entry.hash) {
+			throw new Error(
+				`contract registry entry ${where} carries a manifest that does not hash to ${entry.hash}, so its builds' selection is unknown`,
 			);
 		}
 		if (entry.builds !== undefined && !Array.isArray(entry.builds)) {
@@ -141,6 +146,13 @@ export function parseContractRegistry(value, origin) {
 			!(Number.isInteger(entry.liveDevices) && entry.liveDevices >= 0)
 		) {
 			throw new Error(`contract registry entry ${where} has a liveDevices that is not a count`);
+		}
+		if (
+			entry.lastSeen !== undefined &&
+			entry.lastSeen !== null &&
+			(typeof entry.lastSeen !== 'string' || Number.isNaN(Date.parse(entry.lastSeen)))
+		) {
+			throw new Error(`contract registry entry ${where} has a lastSeen that is not a timestamp`);
 		}
 		const status = textOrNull(entry.status) ?? 'active';
 		if (!KNOWN_STATUSES.has(status)) {
@@ -236,7 +248,11 @@ function readManifestDirectory(directory) {
 		for (const name of names) {
 			const location = path.join(current, name);
 			const stat = fs.statSync(location, { throwIfNoEntry: false });
-			if (!stat) continue;
+			if (!stat) {
+				if (name === MANIFEST_FILE)
+					throw new Error(`cannot read ${location}: its link target is missing`);
+				continue;
+			}
 			if (stat.isDirectory()) {
 				if (name !== 'node_modules' && !name.startsWith('.')) walk(location);
 				continue;
@@ -301,16 +317,26 @@ async function fetchJSON(url, label, fetch, authorization) {
 		});
 	}
 	if (!response.ok) {
-		await response.body?.cancel();
-		throw new Error(
-			`cannot fetch contracts from ${label}: HTTP ${response.status} ${response.statusText}`,
-		);
+		await response.body?.cancel().catch(() => {});
+		throw new Error(`cannot fetch contracts from ${label}: HTTP ${response.status}`);
 	}
 	try {
 		return await response.json();
 	} catch (error) {
 		throw new Error(`contracts from ${label} are not JSON`, { cause: error });
 	}
+}
+
+/**
+ * Whether a request may carry credentials: over https, or to this machine.
+ * @param {string} url
+ * @returns {boolean}
+ */
+function sendsCredentialsSafely(url) {
+	const { protocol, hostname } = new URL(url);
+	return (
+		protocol === 'https:' || LOOPBACK_HOSTS.has(hostname) || /^127(\.\d{1,3}){3}$/.test(hostname)
+	);
 }
 
 /**

@@ -7,7 +7,7 @@ import {
 	renderClientOutputs,
 } from './clientOutputs.js';
 import { applyClientContract, loadClientContractFile } from './clientContract.js';
-import { assertISODate, checkContractManifest, todayUTC } from './contractCheck.js';
+import { assertISODate, checkContractManifests, todayUTC } from './contractCheck.js';
 import { loadContracts, readContractManifest } from './contractSources.js';
 import { diffSchemaIR } from './diffSchemaIR.js';
 import { GENERATOR } from './generator.js';
@@ -213,17 +213,20 @@ function contractCheck(args, io) {
 		throw new Error('contract check needs a contract manifest or a generated package directory');
 	const date = values.date ?? todayUTC();
 	assertISODate(date);
-	const ir = readIR(path.resolve(io.cwd, values.ir));
-	const results = positionals.map((location) => {
-		const { manifest, origin } = readContractManifest(path.resolve(io.cwd, location));
-		return {
-			path: path.relative(io.cwd, origin) || origin,
-			app: manifest.app ?? null,
-			platform: manifest.platform ?? null,
-			build: manifest.build ?? null,
-			...checkContractManifest(manifest, ir, { date }),
-		};
-	});
+	const ir = parseIRFile(path.resolve(io.cwd, values.ir));
+	const read = positionals.map((location) => readContractManifest(path.resolve(io.cwd, location)));
+	const checks = checkContractManifests(
+		read.map(({ manifest }) => manifest),
+		ir,
+		{ date },
+	);
+	const results = read.map(({ manifest, origin }, index) => ({
+		path: path.relative(io.cwd, origin) || origin,
+		app: manifest.app ?? null,
+		platform: manifest.platform ?? null,
+		build: manifest.build ?? null,
+		...checks[index],
+	}));
 	const ok = results.every((result) => result.ok);
 	if (values.json) {
 		io.stdout(`${JSON.stringify({ ok, date, manifests: results }, null, '\t')}\n`);
@@ -257,8 +260,8 @@ async function schemaCheck(args, io) {
 	if (positionals.length !== 2)
 		throw new Error('schema check needs two schema IR files: the current one and the proposed one');
 	if (!values.against) throw new Error('schema check needs --against <dir|file|url>');
-	const from = readIR(path.resolve(io.cwd, positionals[0]));
-	const to = readIR(path.resolve(io.cwd, positionals[1]));
+	const from = parseIRFile(path.resolve(io.cwd, positionals[0]));
+	const to = parseIRFile(path.resolve(io.cwd, positionals[1]));
 	const { contracts, warnings } = await loadContracts(values.against, {
 		cwd: io.cwd,
 		authorization: (io.env ?? process.env)[REGISTRY_AUTHORIZATION] || undefined,
@@ -269,7 +272,6 @@ async function schemaCheck(args, io) {
 	return report.status === 'breaking' ? 1 : 0;
 }
 
-/** The environment variable holding the `Authorization` header for an `http(s):` registry. */
 const REGISTRY_AUTHORIZATION = 'SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION';
 
 const STATUS_LABELS = { breaking: 'breaking', shim: 'safe with a shim', safe: 'safe' };
@@ -342,14 +344,22 @@ function count(value, noun) {
  * @returns {import('./irTypes.js').SchemaIR}
  */
 function readIR(filePath) {
-	let ir;
+	const ir = parseIRFile(filePath);
+	assertSchemaIR(ir);
+	return ir;
+}
+
+/**
+ * A schema IR file, parsed but not validated, for a command whose check validates it.
+ * @param {string} filePath
+ * @returns {import('./irTypes.js').SchemaIR}
+ */
+function parseIRFile(filePath) {
 	try {
-		ir = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+		return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 	} catch (error) {
 		throw new Error(`cannot read schema IR ${filePath}: ${/** @type {Error} */ (error).message}`, {
 			cause: error,
 		});
 	}
-	assertSchemaIR(ir);
-	return ir;
 }

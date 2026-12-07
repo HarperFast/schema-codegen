@@ -227,6 +227,11 @@ export function assertContractManifest(value, where) {
 			)
 				fail(`${path}.${key}`, 'expected an array of field names');
 		}
+		const readNames = new Set(
+			entry.read.map((/** @type {{ name: string }} */ field) => field.name),
+		);
+		const unread = entry.write.find((/** @type {string} */ name) => !readNames.has(name));
+		if (unread !== undefined) fail(`${path}.write`, `${unread} is written but not read`);
 	});
 	manifest.types.forEach((/** @type {unknown} */ type, /** @type {number} */ index) => {
 		if (!isRecord(type) || typeof type.name !== 'string')

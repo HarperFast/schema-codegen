@@ -250,13 +250,16 @@ describe('schema-codegen CLI', () => {
 			manifestOf(irAt('active'), OLDER, 'kotlin'),
 		];
 		const newer = [manifestOf(irAt('active'), NEWER, 'swift')];
-		/** @param {string} olderStatus */
-		const writeRegistry = (olderStatus) => {
+		/**
+		 * @param {string} olderStatus
+		 * @param {number} [olderDevices]
+		 */
+		const writeRegistry = (olderStatus, olderDevices = 1200) => {
 			const file = path.join(directory, 'registry.json');
 			fs.writeFileSync(
 				file,
 				JSON.stringify([
-					registryEntry(older, { liveDevices: 1200, status: olderStatus }),
+					registryEntry(older, { liveDevices: olderDevices, status: olderStatus }),
 					registryEntry(newer, { liveDevices: 900 }),
 				]),
 			);
@@ -278,10 +281,15 @@ describe('schema-codegen CLI', () => {
 		expect(await run([...check, writeRegistry('retired')])).toBe(0);
 		expect(stdout.join('')).toBe(
 			[
-				'safe: 1 change checked against 1 live contract (1 retired, not checked)',
+				'safe: 1 change checked against 1 live contract (1 retired; not checked)',
 				'safe: data.Product.name removed',
 				'',
 			].join('\n'),
+		);
+		stdout = [];
+		expect(await run([...check, writeRegistry('active', 0)])).toBe(0);
+		expect(stdout.join('')).toContain(
+			'safe: 1 change checked against 1 live contract (1 with no live devices; not checked)\n',
 		);
 		stdout = [];
 		expect(await run([...check, writeRegistry('active'), '--json'])).toBe(1);

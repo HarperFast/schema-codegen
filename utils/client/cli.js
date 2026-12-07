@@ -280,9 +280,14 @@ const STATUS_LABELS = { breaking: 'breaking', shim: 'safe with a shim', safe: 's
  */
 function formatSchemaCheck(report) {
 	const live = report.contracts.filter((contract) => contract.live).length;
-	const retired = report.contracts.length - live;
+	const retired = report.contracts.filter((contract) => contract.status === 'retired').length;
+	const idle = report.contracts.length - live - retired;
+	const skipped = [
+		...(retired > 0 ? [`${retired} retired`] : []),
+		...(idle > 0 ? [`${idle} with no live devices`] : []),
+	];
 	const lines = [
-		`${STATUS_LABELS[report.status]}: ${count(report.changes.length, 'change')} checked against ${count(live, 'live contract')}${retired > 0 ? ` (${retired} retired, not checked)` : ''}`,
+		`${STATUS_LABELS[report.status]}: ${count(report.changes.length, 'change')} checked against ${count(live, 'live contract')}${skipped.length > 0 ? ` (${skipped.join(', ')}; not checked)` : ''}`,
 	];
 	for (const status of /** @type {const} */ (['breaking', 'shim', 'safe'])) {
 		for (const change of report.changes.filter((candidate) => candidate.status === status)) {

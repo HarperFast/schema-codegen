@@ -104,6 +104,34 @@ describe('checkSchemaAgainstContracts', () => {
 		expect(retired.contracts.map((contract) => contract.live)).toEqual([false, true]);
 	});
 
+	it('skips a contract whose devices have all moved on, but not one no device has sent yet', () => {
+		const withOlder = (/** @type {{ lastSeen: string | null }} */ older_) =>
+			parseContractRegistry(
+				[
+					registryEntry(older, { liveDevices: 0, ...older_ }),
+					registryEntry(newer, { liveDevices: 900 }),
+				],
+				'registry',
+			).contracts;
+		const idle = checkSchemaAgainstContracts(
+			irAt('deprecated'),
+			irAt('removed'),
+			withOlder({ lastSeen: '2026-10-01T00:00:00.000Z' }),
+		);
+		expect(idle.status).toBe('safe');
+		expect(idle.contracts.map((contract) => contract.live)).toEqual([false, true]);
+
+		const unshipped = checkSchemaAgainstContracts(
+			irAt('deprecated'),
+			irAt('removed'),
+			withOlder({ lastSeen: null }),
+		);
+		expect(changeOf(unshipped, 'attributeRemoved', 'name')).toMatchObject({
+			status: 'breaking',
+			liveDevices: 0,
+		});
+	});
+
 	it('has no device counts for contracts read from manifest files', () => {
 		const { contracts } = contractsFromManifests(
 			[...older, ...newer].map((manifest) => ({ manifest, origin: 'test' })),

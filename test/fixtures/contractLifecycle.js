@@ -115,9 +115,12 @@ export function readOnlyField(manifest, table, field) {
 /**
  * A registry entry in the shared read format, for the manifests of one selection.
  * @param {import('../../utils/client/contractManifest.js').ContractManifest[]} manifests
- * @param {{ liveDevices?: number | null, status?: string }} [options]
+ * @param {{ liveDevices?: number | null, status?: string, lastSeen?: string | null }} [options]
  */
-export function registryEntry(manifests, { liveDevices = 0, status = 'active' } = {}) {
+export function registryEntry(
+	manifests,
+	{ liveDevices = 0, status = 'active', lastSeen = '2026-12-06T08:00:00.000Z' } = {},
+) {
 	return {
 		hash: manifests[0].hash,
 		manifest: manifests[0],
@@ -128,7 +131,7 @@ export function registryEntry(manifests, { liveDevices = 0, status = 'active' } 
 			publishedAt: '2026-11-02T10:00:00.000Z',
 		})),
 		liveDevices,
-		lastSeen: '2026-12-06T08:00:00.000Z',
+		lastSeen,
 		status,
 		reasonCode: status === 'retired' ? 'build.unsupported' : null,
 		reason: status === 'retired' ? 'This version is no longer supported.' : null,

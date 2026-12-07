@@ -180,13 +180,39 @@ export function assertContractManifest(value, where) {
 			if (
 				!isRecord(field) ||
 				typeof field.name !== 'string' ||
-				!isRecord(field.type) ||
-				typeof field.type.kind !== 'string' ||
 				typeof field.optional !== 'boolean'
 			) {
 				fail(`${path}[${index}]`, 'expected { name, type, optional }');
 			}
+			checkType(/** @type {Record<string, any>} */ (field).type, `${path}[${index}].type`);
 		});
+	};
+	/**
+	 * @param {unknown} type
+	 * @param {string} path
+	 */
+	const checkType = (type, path) => {
+		if (!isRecord(type)) fail(path, 'expected a type');
+		const entry = /** @type {Record<string, any>} */ (type);
+		switch (entry.kind) {
+			case 'scalar':
+				if (typeof entry.scalar !== 'string') fail(path, 'expected a scalar name');
+				return;
+			case 'object':
+				if (typeof entry.type !== 'string') fail(path, 'expected a type name');
+				return;
+			case 'record':
+				if (typeof entry.database !== 'string' || typeof entry.table !== 'string')
+					fail(path, 'expected a database and a table');
+				return;
+			case 'array':
+				if (typeof entry.elementNullable !== 'boolean')
+					fail(path, 'expected elementNullable to be a boolean');
+				checkType(entry.element, `${path}.element`);
+				return;
+			default:
+				fail(path, `unknown type kind ${JSON.stringify(entry.kind)}`);
+		}
 	};
 	manifest.tables.forEach((/** @type {unknown} */ table, /** @type {number} */ index) => {
 		const path = `$.tables[${index}]`;

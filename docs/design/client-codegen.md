@@ -498,36 +498,53 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
   against each live contract's manifest, so no per-contract IR is rebuilt and a selection that no
   longer narrows cleanly cannot make the check throw.
   - Relevance: a change on an attribute is read-relevant when the contract's `read` holds it and
-    write-relevant when its `write` does. A change inside a nested type is judged by the type,
-    found by walking the change's path through the old IR, because the diff reports a type pair
-    once per table, at the first path that reaches it. `attributeAdded`, `relationAdded`,
-    `attributeBecameRequired`, `sealedChanged` and `replacementChanged` break any contract that
-    writes the table. `embeddedTableChanged` and `contractChanged` summarize other changes and are
-    skipped.
+    write-relevant when its `write` does; a field becoming nullable is not read-relevant to a
+    contract that already reads it as optional. A change inside a nested type is located by
+    walking its path through the old and new IR together (`locate`), because the diff reports a
+    type pair once per table, at the first path that reaches it:
+    - inside a type: it concerns a contract when a field the contract reads (or writes) on that
+      table reaches the type through the manifest's `types`. A member missing from the manifest's
+      copy of the type, other than an added one, was never generated into that build and concerns
+      nothing;
+    - across a field whose object type was replaced (`Address` to `Location`): it concerns only
+      the fields of that table making the same replacement (`reboundAttributes`).
+
+    `attributeAdded`, `relationAdded`, `attributeBecameRequired`, `sealedChanged` and
+    `replacementChanged` break any contract that writes the table. `embeddedTableChanged` and
+    `contractChanged` summarize other changes and are skipped. An attribute that leaves every
+    write projection with no removal or read-only change to show for it (its nested type gained a
+    Blob) is reported as `attributeBecameUnwritable` and breaks the contracts that write it.
+
   - Removing a selected table, field or nested field is breaking even when the diff calls it
     compatible (an optional field): the selection is what the client depends on.
   - **Shims.** When an attribute that was not computed becomes `@deprecated` and
     `@computed(from:)`, its `attributeBecameReadOnly`, `computedChanged` and
     `serverManagedChanged` fold into one `attributeShimmed` change naming the added attributes its
-    expression mentions (`replaces`). It is `shim` for a contract that reads the field and
+    expression reads (`replaces`): identifiers outside string literals, and string keys in
+    brackets (`this['first-name']`). It is `shim` for a contract that reads the field and
     `breaking` (write) for one whose `write` holds it, because core rejects assignment to a scalar
     computed attribute. Other changes on the field (a type change, or a required field becoming
     optional) are judged on their own.
   - A change's status is the worst over the live contracts; its `liveDevices` sums the contracts
     at that status (null when the source has no counts) and `builds` lists their builds.
-- **Sources** (`loadContracts`): a directory (recursive; `.json` files with `manifestVersion` and
-  `tables`; `node_modules` and dot-directories skipped; an empty result is an error), a JSON file
-  holding one manifest or a registry array, a `file:` URL, or an `http(s):` URL answering with the
-  registry read format
+- **Sources** (`loadContracts`): a directory (recursive, following symbolic links once each;
+  every `harper-contract-manifest.json` must be valid, and other `.json` files count when they
+  have `manifestVersion` and `tables`; `node_modules` and dot-directories skipped; an empty result
+  is an error), a JSON file holding one manifest or a registry array, a `file:` URL, or an
+  `http(s):` URL answering with the registry read format
   `[{ hash, manifest, builds: [{ app, platform, build, publishedAt }], liveDevices, lastSeen, status, reasonCode, reason }]`.
-  Manifests from files are live with `liveDevices: null` and are grouped by hash. A registry entry
+  Manifests from files are live with `liveDevices: null` and are grouped by the hash of their
+  contents, recomputed, so an edited manifest that kept another's `hash` is checked on its own
+  (with a warning). A registry entry
   is not live when its `status` is `retired`, or when `liveDevices` is 0 and `lastSeen` is set (the
   registry counts devices within its support window, and every device has moved on); with
   `lastSeen: null` no device has sent it yet, and a contract is published before its build ships,
-  so it stays live. An `http(s):` request carries
-  `SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION` as its `Authorization` header: Node's `fetch` refuses
-  credentials embedded in a URL, and an environment variable keeps them out of process listings. A registry entry whose manifest hashes differently
-  from `hash` is a warning, not an error: the check uses the selection it carries.
+  so it stays live. An unknown `status` is a warning and counts as live; an empty registry is a
+  warning. An `http(s):` request carries `SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION` as its
+  `Authorization` header: Node's `fetch` refuses credentials embedded in a URL, and an environment
+  variable keeps them out of process listings. Messages name the URL without user info, query or
+  fragment (`redactURL`). A registry entry whose manifest hashes differently from `hash` is a
+  warning, not an error: the check uses the selection it carries.
 
 ## Deprecation
 

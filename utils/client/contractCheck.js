@@ -6,6 +6,8 @@ import { hashContractManifest } from './contractManifest.js';
 import { assertSchemaIR } from './validateSchemaIR.js';
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+/** Schemas already validated, so checking many manifests against one validates it once. */
+const validated = new WeakSet();
 
 /**
  * @typedef {Object} ContractFinding
@@ -36,7 +38,10 @@ const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
  * @returns {ContractCheck}
  */
 export function checkContractManifest(manifest, ir, { date = todayUTC() } = {}) {
-	assertSchemaIR(ir);
+	if (!validated.has(ir)) {
+		assertSchemaIR(ir);
+		validated.add(ir);
+	}
 	assertISODate(date);
 	/** @type {ContractFinding[]} */
 	const findings = [];
@@ -77,11 +82,11 @@ export function checkContractManifest(manifest, ir, { date = todayUTC() } = {}) 
 		});
 	};
 
-	const tables = new Map(ir.tables.map((table) => [`${table.database}.${table.name}`, table]));
+	const tables = new Map(ir.tables.map((table) => [`${table.database}\u0000${table.name}`, table]));
 	for (const selected of manifest.tables) {
 		const tableName = `${selected.database}.${selected.name}`;
 		const tableWhere = { database: selected.database, table: selected.name };
-		const table = tables.get(tableName);
+		const table = tables.get(`${selected.database}\u0000${selected.name}`);
 		if (!table) {
 			report('error', 'TABLE_MISSING', {
 				...tableWhere,
@@ -185,7 +190,7 @@ function compareField(field, type, optional, name, where, report) {
  * @param {IRType} type
  * @returns {string}
  */
-export function typeText(type) {
+function typeText(type) {
 	switch (type.kind) {
 		case 'scalar':
 			return type.scalar;

@@ -14,13 +14,11 @@ import { spikeProfiles, spikeTables } from './clientSchema.js';
 export const SUNSET = '2027-03-01';
 export const REASON = 'Use title';
 
-/** An older build that selects `Product.name`. */
 export const OLDER = {
 	app: 'com.example.shop',
 	build: '1.0',
 	select: { Product: ['name', 'price'] },
 };
-/** A newer build that no longer selects it. */
 export const NEWER = {
 	app: 'com.example.shop',
 	build: '2.0',

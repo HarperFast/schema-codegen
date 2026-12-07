@@ -5,6 +5,7 @@ import {
 	manifestOf,
 	NEWER,
 	OLDER,
+	readOnlyField,
 	REASON,
 	SUNSET,
 } from '../../test/fixtures/contractLifecycle.js';
@@ -150,5 +151,36 @@ describe('checkContractManifest', () => {
 		expect(() => checkContractManifest(manifest, irAt('active'), { date: 'tomorrow' })).toThrow(
 			'expected a date as YYYY-MM-DD',
 		);
+	});
+
+	it('warns that inserts are rejected when a required field the client does not send appears', () => {
+		const manifest = manifestOf(irAt('active'), OLDER);
+		const result = checkContractManifest(
+			manifest,
+			irAt('active', (tables) =>
+				tables[0].attributes.push({ name: 'sku', type: 'String', nullable: false }),
+			),
+			{ date: BEFORE_SUNSET },
+		);
+		expect(result.ok).toBe(true);
+		expect(result.warnings.map((warning) => [warning.code, warning.message])).toEqual([
+			[
+				'INSERT_REJECTED',
+				'data.Product.sku is required on insert and this client does not send it, so its inserts into data.Product are rejected',
+			],
+		]);
+		const reader = ['id', 'name', 'price'].reduce(
+			(narrowed, field) => readOnlyField(narrowed, 'Product', field),
+			manifest,
+		);
+		expect(
+			checkContractManifest(
+				reader,
+				irAt('active', (tables) =>
+					tables[0].attributes.push({ name: 'sku', type: 'String', nullable: false }),
+				),
+				{ date: BEFORE_SUNSET },
+			).warnings,
+		).toEqual([]);
 	});
 });

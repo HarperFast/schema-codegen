@@ -178,7 +178,6 @@ function diff(args, io) {
 }
 
 /**
- * Runs `<group> check`, the one subcommand of `contract` and `schema`.
  * @template {number | Promise<number>} T
  * @param {string} group
  * @param {string[]} args

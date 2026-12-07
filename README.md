@@ -309,7 +309,8 @@ It fails (exit 1) when a manifest selects:
   another day, such as a planned release date.
 
 A deprecated field whose sunset is still ahead is a warning that gives the reason and the sunset
-date. A manifest whose hash does not match its contents also fails, because it was edited after
+date, and so is a field required on insert that a client can write the table without, since its
+inserts are rejected. A manifest whose hash does not match its contents also fails, because it was edited after
 generation. `--json` prints every finding with a stable `code`.
 
 **`schema check`** classifies a schema change against the contracts still in use: it takes the

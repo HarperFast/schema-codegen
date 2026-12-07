@@ -492,7 +492,10 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
   that the IR may now leave out; a field in `write` that is in no write projection; a field whose
   `sunset` day (its first ten characters, compared as text) is on or before `--date` (default
   today, UTC); and a manifest whose recomputed hash differs from `hash`. A deprecated field with
-  its sunset ahead is a warning carrying `deprecationText`. Exit 1 on any error.
+  its sunset ahead is a warning carrying `deprecationText`. A field required on insert that a
+  writing manifest does not send is a warning, `INSERT_REJECTED`, as the generator warns when it
+  generates such a client. `checkContractManifests` validates the IR once for a batch. Exit 1 on
+  any error.
 - **`schema check <from-ir> <to-ir> --against <source> [--json]`**
   (`checkSchemaAgainstContracts`) runs `diffSchemaIR(from, to)` once and judges each change
   against each live contract's manifest, so no per-contract IR is rebuilt and a selection that no
@@ -502,12 +505,15 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
     contract that already reads it as optional. The diff reports a change inside a nested type
     once per table and pair of old and new types, at the first path that reaches the pair, so
     `locate` walks the change's path through the old and new IR together to the deepest pair and
-    member, and `viewOf` collects the pairs each contract's fields reach on each table, walking
-    the old and new IR together through the members the manifest's `types` list. The change
-    concerns a contract that reaches its pair, so a field moved to another type (`Address` to
-    `Location`) is judged apart from the fields that kept the old one. A member missing from the
-    manifest's copy of the old type was never generated into that build: only its becoming
-    required concerns the build, which writes the type without it.
+    member, and `viewOf` collects the pairs each contract's fields reach on each table. It walks
+    the build's own field types from the manifest beside the old and new IR, member by member, so
+    a type renamed since the build is still followed, and it records, per pair, the members the
+    build has on the paths that reach it. The change concerns a contract that reaches its pair, so
+    a field moved to another type (`Address` to `Location`) is judged apart from the fields that
+    kept the old one. A member the build lacks on those paths was never generated into it: only
+    its becoming required concerns the build, which writes the type without it. A list's
+    elements becoming nullable does not break reads for a build whose type already allows null
+    elements.
 
     `attributeAdded`, `relationAdded`, `attributeBecameRequired`, `sealedChanged` and
     `replacementChanged` break any contract that writes the table. `embeddedTableChanged` and
@@ -533,6 +539,8 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
   is an error), a JSON file holding one manifest or a registry array, a `file:` URL, or an
   `http(s):` URL answering with the registry read format
   `[{ hash, manifest, builds: [{ app, platform, build, publishedAt }], liveDevices, lastSeen, status, reasonCode, reason }]`.
+  In a directory, a link whose target is missing, and a `harper-contract-manifest.json` that is
+  not a file, are errors, since either could hide a live build.
   Manifests from files are live with `liveDevices: null` and are grouped by the hash of their
   contents, recomputed, so an edited manifest that kept another's `hash` is checked on its own
   (with a warning). A registry entry is not live when its `status` is `retired`, or when it is
@@ -540,8 +548,8 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
   registry counts devices within its support window, and every device has moved on); with
   `lastSeen: null` no device has sent it yet, and a contract is published before its build ships,
   so it stays live. An unknown `status` is a warning and counts as live, never idle. An empty
-  registry, an entry whose manifest does not hash to its `hash`, and a `lastSeen` that is not a
-  timestamp are errors: the check fails closed rather than pass a change against a selection it
+  registry, an entry whose manifest does not hash to its `hash`, a `status` that is not text, and
+  a `lastSeen` that is not an ISO 8601 date-time are errors: the check fails closed rather than pass a change against a selection it
   cannot trust. An `http(s):` request carries `SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION` as its
   `Authorization` header: Node's `fetch` refuses credentials embedded in a URL, and an environment
   variable keeps them out of process listings. The header is sent only over `https:` or to a

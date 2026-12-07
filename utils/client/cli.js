@@ -7,8 +7,11 @@ import {
 	renderClientOutputs,
 } from './clientOutputs.js';
 import { applyClientContract, loadClientContractFile } from './clientContract.js';
+import { assertISODate, checkContractManifest, todayUTC } from './contractCheck.js';
+import { loadContracts, readContractManifest } from './contractSources.js';
 import { diffSchemaIR } from './diffSchemaIR.js';
 import { GENERATOR } from './generator.js';
+import { checkSchemaAgainstContracts } from './schemaCheck.js';
 import { assertSchemaIR } from './validateSchemaIR.js';
 
 const USAGE = `Usage:
@@ -16,10 +19,16 @@ const USAGE = `Usage:
                                  [--kotlin <dir>] [--kotlin-package <name>]
                                  [--contract <harper-contract.yaml>] [--build <id>]
   schema-codegen diff <from-ir> <to-ir> [--json] [--fail-on read,write,storage]
+  schema-codegen contract check <manifest|package-dir>... --ir <file> [--date YYYY-MM-DD] [--json]
+  schema-codegen schema check <from-ir> <to-ir> --against <dir|file|url> [--json]
 
 generate-client  Writes a Swift package and/or Kotlin module from a schema IR file, each with the
                  client's contract manifest; --contract narrows them to the fields it selects.
 diff             Compares two schema IR files; exits 1 when the change breaks an axis in --fail-on.
+contract check   Checks client contract manifests against a schema IR; exits 1 when a manifest
+                 selects a table or field the schema no longer serves, or one past its sunset date.
+schema check     Classifies a schema change against the live contracts in a directory of
+                 manifests or a contract registry; exits 1 when it breaks any of them.
 `;
 
 const AXES = ['read', 'write', 'storage'];
@@ -45,6 +54,10 @@ export async function runCli(argv, io) {
 				return await generateClient(rest, io);
 			case 'diff':
 				return diff(rest, io);
+			case 'contract':
+				return checkCommand('contract', rest, contractCheck, io);
+			case 'schema':
+				return await checkCommand('schema', rest, schemaCheck, io);
 			case '--version':
 			case '-v':
 				io.stdout(`${GENERATOR}\n`);
@@ -159,6 +172,155 @@ function diff(args, io) {
 			result.compatibility[/** @type {'read' | 'write' | 'storage'} */ (axis)] === 'breaking',
 	);
 	return breaking ? 1 : 0;
+}
+
+/**
+ * Runs `<group> check`, the one subcommand of `contract` and `schema`.
+ * @template {number | Promise<number>} T
+ * @param {string} group
+ * @param {string[]} args
+ * @param {(args: string[], io: CliIO) => T} run
+ * @param {CliIO} io
+ * @returns {T}
+ */
+function checkCommand(group, args, run, io) {
+	const [subcommand, ...rest] = args;
+	if (subcommand !== 'check') {
+		throw new Error(
+			`${group} has one subcommand, check${subcommand === undefined ? '' : `; got "${subcommand}"`}`,
+		);
+	}
+	return run(rest, io);
+}
+
+/**
+ * @param {string[]} args
+ * @param {CliIO} io
+ * @returns {number}
+ */
+function contractCheck(args, io) {
+	const { values, positionals } = parseArgs({
+		args,
+		options: { ir: { type: 'string' }, date: { type: 'string' }, json: { type: 'boolean' } },
+		allowPositionals: true,
+		strict: true,
+	});
+	if (!values.ir) throw new Error('contract check needs --ir <file>');
+	if (positionals.length === 0)
+		throw new Error('contract check needs a contract manifest or a generated package directory');
+	const date = values.date ?? todayUTC();
+	assertISODate(date);
+	const ir = readIR(path.resolve(io.cwd, values.ir));
+	const results = positionals.map((location) => {
+		const { manifest, origin } = readContractManifest(path.resolve(io.cwd, location));
+		return {
+			path: path.relative(io.cwd, origin) || origin,
+			app: manifest.app ?? null,
+			platform: manifest.platform ?? null,
+			build: manifest.build ?? null,
+			...checkContractManifest(manifest, ir, { date }),
+		};
+	});
+	const ok = results.every((result) => result.ok);
+	if (values.json) {
+		io.stdout(`${JSON.stringify({ ok, date, manifests: results }, null, '\t')}\n`);
+		return ok ? 0 : 1;
+	}
+	for (const result of results) {
+		const counts = [
+			...(result.errors.length > 0 ? [count(result.errors.length, 'error')] : []),
+			...(result.warnings.length > 0 ? [count(result.warnings.length, 'warning')] : []),
+		];
+		const label = `${buildsText([result])}, ${result.hash.slice(0, 12)}`;
+		io.stdout(`${result.path} (${label}): ${counts.length > 0 ? counts.join(', ') : 'ok'}\n`);
+		for (const error of result.errors) io.stdout(`  error: ${error.message}\n`);
+		for (const warning of result.warnings) io.stdout(`  warning: ${warning.message}\n`);
+	}
+	return ok ? 0 : 1;
+}
+
+/**
+ * @param {string[]} args
+ * @param {CliIO} io
+ * @returns {Promise<number>}
+ */
+async function schemaCheck(args, io) {
+	const { values, positionals } = parseArgs({
+		args,
+		options: { against: { type: 'string' }, json: { type: 'boolean' } },
+		allowPositionals: true,
+		strict: true,
+	});
+	if (positionals.length !== 2)
+		throw new Error('schema check needs two schema IR files: the current one and the proposed one');
+	if (!values.against) throw new Error('schema check needs --against <dir|file|url>');
+	const from = readIR(path.resolve(io.cwd, positionals[0]));
+	const to = readIR(path.resolve(io.cwd, positionals[1]));
+	const { contracts, warnings } = await loadContracts(values.against, { cwd: io.cwd });
+	for (const warning of warnings) io.stderr(`warning: ${warning}\n`);
+	const report = checkSchemaAgainstContracts(from, to, contracts);
+	io.stdout(values.json ? `${JSON.stringify(report, null, '\t')}\n` : formatSchemaCheck(report));
+	return report.status === 'breaking' ? 1 : 0;
+}
+
+const STATUS_LABELS = { breaking: 'breaking', shim: 'safe with a shim', safe: 'safe' };
+
+/**
+ * @param {import('./schemaCheck.js').SchemaCheck} report
+ * @returns {string}
+ */
+function formatSchemaCheck(report) {
+	const live = report.contracts.filter((contract) => contract.live).length;
+	const retired = report.contracts.length - live;
+	const lines = [
+		`${STATUS_LABELS[report.status]}: ${count(report.changes.length, 'change')} checked against ${count(live, 'live contract')}${retired > 0 ? ` (${retired} retired, not checked)` : ''}`,
+	];
+	for (const status of /** @type {const} */ (['breaking', 'shim', 'safe'])) {
+		for (const change of report.changes.filter((candidate) => candidate.status === status)) {
+			lines.push(`${STATUS_LABELS[status]}: ${change.message}`);
+			if (status === 'safe') continue;
+			const devices =
+				change.liveDevices === null ? '' : `${count(change.liveDevices, 'device')} on `;
+			const affected = change.contracts.filter((verdict) => verdict.status === status);
+			lines.push(
+				`  for ${devices}${change.builds.length > 0 ? `builds ${buildsText(change.builds)}` : `contracts ${affected.map((verdict) => verdict.hash.slice(0, 12)).join(', ')}`}`,
+			);
+			for (const verdict of change.contracts) {
+				const what =
+					verdict.status === 'shim' ? 'safe with a shim' : `breaks ${verdict.breaks.join('+')}`;
+				lines.push(`    ${verdict.hash.slice(0, 12)} ${what}: ${verdict.reason}`);
+			}
+		}
+	}
+	return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Builds as `app build (platforms)`, one entry per app and build.
+ * @param {{ app: string | null, build: string | null, platform: string | null }[]} builds
+ * @returns {string}
+ */
+function buildsText(builds) {
+	/** @type {Map<string, Set<string>>} */
+	const platforms = new Map();
+	for (const build of builds) {
+		const label = `${build.app ?? 'unknown app'}${build.build === null ? '' : ` ${build.build}`}`;
+		const set = platforms.get(label) ?? new Set();
+		if (build.platform) set.add(build.platform);
+		platforms.set(label, set);
+	}
+	return [...platforms]
+		.map(([label, set]) => (set.size > 0 ? `${label} (${[...set].join(', ')})` : label))
+		.join(', ');
+}
+
+/**
+ * @param {number} value
+ * @param {string} noun
+ * @returns {string}
+ */
+function count(value, noun) {
+	return `${value.toLocaleString('en-US')} ${noun}${value === 1 ? '' : 's'}`;
 }
 
 /**

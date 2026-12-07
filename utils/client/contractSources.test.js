@@ -1,0 +1,168 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+	irAt,
+	manifestOf,
+	NEWER,
+	OLDER,
+	registryEntry,
+} from '../../test/fixtures/contractLifecycle.js';
+import { MANIFEST_FILE, serializeContractManifest } from './contractManifest.js';
+import { loadContracts, parseContractRegistry, readContractManifest } from './contractSources.js';
+
+const swift = manifestOf(irAt('active'), OLDER, 'swift');
+const kotlin = manifestOf(irAt('active'), OLDER, 'kotlin');
+const newer = manifestOf(irAt('active'), NEWER, 'swift');
+
+describe('contract sources', () => {
+	/** @type {string} */
+	let directory;
+	beforeEach(() => {
+		directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codegen-contracts-'));
+	});
+	afterEach(() => {
+		fs.rmSync(directory, { recursive: true, force: true });
+	});
+	/**
+	 * @param {string} name
+	 * @param {unknown} value
+	 */
+	const write = (name, value) => {
+		const file = path.join(directory, name);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+		return file;
+	};
+
+	it('reads every manifest under a directory as live, sharing a contract per hash', async () => {
+		write(`ios/${MANIFEST_FILE}`, serializeContractManifest(swift));
+		write(`android/${MANIFEST_FILE}`, serializeContractManifest(kotlin));
+		write('shop-2.0-ios.json', serializeContractManifest(newer));
+		write('package.json', { name: 'not-a-manifest' });
+		write('broken.json', '{');
+		write(`node_modules/x/${MANIFEST_FILE}`, { manifestVersion: 1, tables: 'skipped' });
+		const { contracts, warnings } = await loadContracts('.', { cwd: directory });
+		expect(warnings).toEqual([]);
+		expect(contracts).toEqual([
+			{
+				hash: swift.hash,
+				manifest: kotlin,
+				builds: [
+					{ app: 'com.example.shop', platform: 'kotlin', build: '1.0', publishedAt: null },
+					{ app: 'com.example.shop', platform: 'swift', build: '1.0', publishedAt: null },
+				],
+				liveDevices: null,
+				lastSeen: null,
+				status: 'live',
+				reasonCode: null,
+				reason: null,
+			},
+			expect.objectContaining({ hash: newer.hash, liveDevices: null }),
+		]);
+	});
+
+	it('refuses a directory with no manifests and an invalid manifest in one', async () => {
+		write('package.json', { name: 'x' });
+		await expect(loadContracts(directory, { cwd: '/' })).rejects.toThrow('no contract manifests');
+		write('bad.json', { manifestVersion: 1, hash: 'h', irVersion: 1, tables: [{}], types: [] });
+		await expect(loadContracts(directory, { cwd: '/' })).rejects.toThrow(
+			'expected a table with a database and a name',
+		);
+	});
+
+	it('reads a registry file, a file URL, or a single manifest file', async () => {
+		const registry = [
+			registryEntry([swift, kotlin], { liveDevices: 120, status: 'retired' }),
+			registryEntry([newer], { liveDevices: 900 }),
+		];
+		const file = write('registry.json', registry);
+		for (const source of ['registry.json', pathToFileURL(file).href]) {
+			const { contracts } = await loadContracts(source, { cwd: directory });
+			expect(
+				contracts.map((contract) => [contract.hash, contract.status, contract.liveDevices]),
+			).toEqual([
+				[swift.hash, 'retired', 120],
+				[newer.hash, 'live', 900],
+			]);
+			expect(contracts[0]).toMatchObject({
+				reasonCode: 'build.unsupported',
+				builds: [
+					expect.objectContaining({ platform: 'swift', publishedAt: '2026-11-02T10:00:00.000Z' }),
+					expect.objectContaining({ platform: 'kotlin' }),
+				],
+			});
+		}
+		write('one.json', serializeContractManifest(newer));
+		const { contracts } = await loadContracts('one.json', { cwd: directory });
+		expect(contracts).toEqual([expect.objectContaining({ hash: newer.hash, status: 'live' })]);
+		await expect(loadContracts('missing.json', { cwd: directory })).rejects.toThrow(
+			'cannot read contracts from',
+		);
+		await expect(loadContracts('ftp://example.com/x', { cwd: directory })).rejects.toThrow(
+			'expected a directory, a file, or an http(s) or file URL',
+		);
+	});
+
+	it('fetches the registry read format over HTTP', async () => {
+		const body = JSON.stringify([registryEntry([newer], { liveDevices: 900 })]);
+		/** @type {string[]} */
+		const accepts = [];
+		const server = http.createServer((request, response) => {
+			accepts.push(String(request.headers.accept));
+			if (request.url === '/contracts') {
+				response.writeHead(200, { 'content-type': 'application/json' }).end(body);
+			} else {
+				response.writeHead(404).end('nope');
+			}
+		});
+		await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+		try {
+			const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+			const { contracts } = await loadContracts(`http://127.0.0.1:${port}/contracts`, {
+				cwd: directory,
+			});
+			expect(contracts.map((contract) => contract.liveDevices)).toEqual([900]);
+			expect(accepts).toEqual(['application/json']);
+			await expect(
+				loadContracts(`http://127.0.0.1:${port}/elsewhere`, { cwd: directory }),
+			).rejects.toThrow('HTTP 404');
+		} finally {
+			await new Promise((resolve) => server.close(() => resolve(undefined)));
+		}
+	});
+
+	it('validates the registry read format', () => {
+		expect(() => parseContractRegistry({}, 'r')).toThrow('must be a JSON array');
+		expect(() => parseContractRegistry([null], 'r')).toThrow('must be an object');
+		expect(() => parseContractRegistry([{ manifest: newer }], 'r')).toThrow('has no hash');
+		const entry = registryEntry([newer]);
+		expect(() => parseContractRegistry([entry, entry], 'r')).toThrow('lists');
+		expect(() => parseContractRegistry([{ ...entry, liveDevices: -1 }], 'r')).toThrow(
+			'not a count',
+		);
+		expect(() => parseContractRegistry([{ ...entry, builds: {} }], 'r')).toThrow(
+			'builds that are not an array',
+		);
+		expect(() =>
+			parseContractRegistry([{ ...entry, manifest: { ...newer, manifestVersion: 2 } }], 'r'),
+		).toThrow('newer than this generator reads');
+		const minimal = parseContractRegistry([{ hash: newer.hash, manifest: newer }], 'r');
+		expect(minimal.contracts[0]).toMatchObject({ builds: [], liveDevices: null, status: 'live' });
+		expect(parseContractRegistry([{ ...entry, hash: 'other' }], 'r').warnings).toEqual([
+			`contract registry entry other carries the manifest of ${newer.hash}; checking that selection`,
+		]);
+	});
+
+	it('reads the manifest at the root of a generated package', () => {
+		write(`ios/${MANIFEST_FILE}`, serializeContractManifest(swift));
+		expect(readContractManifest(path.join(directory, 'ios'))).toEqual({
+			manifest: swift,
+			origin: path.join(directory, 'ios', MANIFEST_FILE),
+		});
+		expect(() => readContractManifest(path.join(directory, 'android'))).toThrow('cannot read');
+	});
+});

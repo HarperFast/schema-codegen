@@ -1,0 +1,281 @@
+import { describe, expect, it } from 'vitest';
+import { coverageTables, coverageTypes } from '../../test/fixtures/clientSchema.js';
+import {
+	irAt,
+	manifestOf,
+	NEWER,
+	OLDER,
+	readOnlyField,
+	registryEntry,
+} from '../../test/fixtures/contractLifecycle.js';
+import { buildSchemaIR } from './buildSchemaIR.js';
+import { contractsFromManifests, parseContractRegistry } from './contractSources.js';
+import { checkSchemaAgainstContracts } from './schemaCheck.js';
+
+const older = [
+	manifestOf(irAt('active'), OLDER, 'swift'),
+	manifestOf(irAt('active'), OLDER, 'kotlin'),
+];
+const newer = [manifestOf(irAt('active'), NEWER, 'swift')];
+
+/**
+ * @param {{ olderStatus?: string | null }} [options] null leaves the older contract out
+ */
+function registry({ olderStatus = 'live' } = {}) {
+	return parseContractRegistry(
+		[
+			...(olderStatus === null
+				? []
+				: [registryEntry(older, { liveDevices: 120, status: olderStatus })]),
+			registryEntry(newer, { liveDevices: 900 }),
+		],
+		'registry',
+	).contracts;
+}
+
+/**
+ * @param {import('./schemaCheck.js').SchemaCheck} report
+ * @param {string} kind
+ * @param {string} [attribute]
+ */
+function changeOf(report, kind, attribute) {
+	const change = report.changes.find(
+		(candidate) =>
+			candidate.kind === kind && (attribute === undefined || candidate.attribute === attribute),
+	);
+	if (!change) throw new Error(`no ${kind} change in ${JSON.stringify(report.changes)}`);
+	return change;
+}
+
+describe('checkSchemaAgainstContracts', () => {
+	it('reports deprecating a field as safe: deprecation changes no hash', () => {
+		const report = checkSchemaAgainstContracts(irAt('active'), irAt('deprecated'), registry());
+		expect(report).toMatchObject({ status: 'safe', changes: [] });
+	});
+
+	it('reports removing a field only an older live build selects as breaking for that build', () => {
+		const report = checkSchemaAgainstContracts(irAt('deprecated'), irAt('removed'), registry());
+		expect(report.status).toBe('breaking');
+		const removed = changeOf(report, 'attributeRemoved', 'name');
+		expect(removed).toMatchObject({
+			status: 'breaking',
+			liveDevices: 120,
+			builds: [
+				expect.objectContaining({ app: 'com.example.shop', platform: 'swift', build: '1.0' }),
+				expect.objectContaining({ app: 'com.example.shop', platform: 'kotlin', build: '1.0' }),
+			],
+			contracts: [
+				{
+					hash: older[0].hash,
+					status: 'breaking',
+					breaks: ['read'],
+					reason: 'it selects this field',
+					liveDevices: 120,
+					builds: expect.any(Array),
+				},
+			],
+		});
+		expect(report.contracts.map((contract) => [contract.hash, contract.live])).toEqual([
+			[older[0].hash, true],
+			[newer[0].hash, true],
+		]);
+	});
+
+	it('reports the removal as safe once the older contract is retired or absent', () => {
+		for (const olderStatus of ['retired', null]) {
+			const report = checkSchemaAgainstContracts(
+				irAt('deprecated'),
+				irAt('removed'),
+				registry({ olderStatus }),
+			);
+			expect(report.status).toBe('safe');
+			expect(changeOf(report, 'attributeRemoved', 'name')).toMatchObject({
+				status: 'safe',
+				contracts: [],
+				liveDevices: 0,
+				builds: [],
+			});
+		}
+		const retired = checkSchemaAgainstContracts(
+			irAt('deprecated'),
+			irAt('removed'),
+			registry({ olderStatus: 'retired' }),
+		);
+		expect(retired.contracts.map((contract) => contract.live)).toEqual([false, true]);
+	});
+
+	it('has no device counts for contracts read from manifest files', () => {
+		const { contracts } = contractsFromManifests(
+			[...older, ...newer].map((manifest) => ({ manifest, origin: 'test' })),
+		);
+		expect(contracts).toHaveLength(2);
+		const report = checkSchemaAgainstContracts(irAt('deprecated'), irAt('removed'), contracts);
+		expect(changeOf(report, 'attributeRemoved', 'name')).toMatchObject({
+			status: 'breaking',
+			liveDevices: null,
+			builds: [
+				expect.objectContaining({ platform: 'swift', build: '1.0' }),
+				expect.objectContaining({ platform: 'kotlin', build: '1.0' }),
+			],
+		});
+	});
+
+	it('classifies a rename kept as a @deprecated @computed shim as safe for a build that reads it', () => {
+		const reader = readOnlyField(older[0], 'Product', 'name');
+		const contracts = parseContractRegistry(
+			[registryEntry([reader], { liveDevices: 40 }), registryEntry(newer, { liveDevices: 900 })],
+			'registry',
+		).contracts;
+		const report = checkSchemaAgainstContracts(irAt('active'), irAt('renamed'), contracts);
+		expect(report.status).toBe('shim');
+		expect(changeOf(report, 'attributeAdded', 'title').status).toBe('safe');
+		expect(changeOf(report, 'attributeShimmed', 'name')).toMatchObject({
+			status: 'shim',
+			replaces: ['title'],
+			message:
+				'data.Product.name is now @deprecated and @computed(from: "title"), serving reads in place of title',
+			liveDevices: 40,
+			contracts: [{ hash: reader.hash, status: 'shim', breaks: [] }],
+		});
+		expect(report.changes.map((change) => change.kind)).not.toContain('attributeBecameReadOnly');
+	});
+
+	it('reports the shim as breaking writes for a build that can write the old field', () => {
+		const report = checkSchemaAgainstContracts(irAt('active'), irAt('renamed'), registry());
+		expect(report.status).toBe('breaking');
+		expect(changeOf(report, 'attributeShimmed', 'name')).toMatchObject({
+			status: 'breaking',
+			liveDevices: 120,
+			contracts: [
+				expect.objectContaining({
+					hash: older[0].hash,
+					status: 'breaking',
+					breaks: ['write'],
+					reason:
+						'it can write name, and a computed attribute rejects writes; the shim serves only reads',
+				}),
+			],
+		});
+	});
+
+	it('classifies a retype kept as a shim, and a shim of another type as breaking reads', () => {
+		const reader = readOnlyField(newer[0], 'Product', 'price');
+		const contracts = parseContractRegistry(
+			[registryEntry([reader], { liveDevices: 5 })],
+			'r',
+		).contracts;
+		const retyped = checkSchemaAgainstContracts(irAt('active'), irAt('retyped'), contracts);
+		expect(changeOf(retyped, 'attributeShimmed', 'price')).toMatchObject({
+			status: 'shim',
+			replaces: ['priceCents'],
+		});
+
+		const changedType = checkSchemaAgainstContracts(
+			irAt('active'),
+			irAt('retyped', (tables) => {
+				tables[0].attributes.find((/** @type {any} */ a) => a.name === 'price').type = 'Int';
+			}),
+			contracts,
+		);
+		expect(changedType.status).toBe('breaking');
+		expect(changeOf(changedType, 'attributeTypeChanged', 'price')).toMatchObject({
+			status: 'breaking',
+			contracts: [expect.objectContaining({ breaks: ['read'], reason: 'it reads price' })],
+		});
+	});
+
+	it('judges a change by the fields each contract selects', () => {
+		const report = checkSchemaAgainstContracts(
+			irAt('active'),
+			irAt('active', (tables) => {
+				const product = tables[0];
+				product.attributes.find((/** @type {any} */ a) => a.name === 'category').type = 'Int';
+				product.attributes.push({ name: 'sku', type: 'String' });
+				tables[1].attributes.find((/** @type {any} */ a) => a.name === 'status').type = 'Int';
+			}),
+			registry(),
+		);
+		expect(changeOf(report, 'attributeTypeChanged', 'category')).toMatchObject({
+			status: 'breaking',
+			liveDevices: 900,
+			contracts: [expect.objectContaining({ hash: newer[0].hash, breaks: ['read', 'write'] })],
+		});
+		expect(changeOf(report, 'columnAffinityChanged', 'category').liveDevices).toBe(900);
+		expect(changeOf(report, 'attributeAdded', 'sku').status).toBe('safe');
+		expect(changeOf(report, 'attributeTypeChanged', 'status').status).toBe('safe');
+	});
+
+	it('breaks every build that writes a table when an attribute becomes required on insert', () => {
+		const report = checkSchemaAgainstContracts(
+			irAt('active'),
+			irAt('active', (tables) =>
+				tables[0].attributes.push({ name: 'sku', type: 'String', nullable: false }),
+			),
+			registry(),
+		);
+		expect(changeOf(report, 'attributeAdded', 'sku')).toMatchObject({
+			status: 'breaking',
+			liveDevices: 1020,
+		});
+	});
+
+	it('reports a removed table as breaking for the contracts that select it', () => {
+		const reports = manifestOf(irAt('active'), { select: { Report: '*' } });
+		const contracts = parseContractRegistry(
+			[registryEntry(newer, { liveDevices: 900 }), registryEntry([reports], { liveDevices: 3 })],
+			'r',
+		).contracts;
+		const report = checkSchemaAgainstContracts(
+			irAt('active'),
+			irAt('active', (tables) => tables.splice(2, 1)),
+			contracts,
+		);
+		expect(changeOf(report, 'tableRemoved')).toMatchObject({
+			status: 'breaking',
+			liveDevices: 3,
+			contracts: [expect.objectContaining({ hash: reports.hash, reason: 'it selects this table' })],
+		});
+	});
+
+	it('judges a nested type change by the type, whichever field the diff reports it under', () => {
+		const types = coverageTypes();
+		const withShipping = () => {
+			const tables = coverageTables();
+			tables[0].attributes.push({ name: 'shipping', type: 'Address' });
+			return tables;
+		};
+		const before = buildSchemaIR({ tables: withShipping(), types });
+		const shipping = manifestOf(before, { select: { Customer: ['shipping'] } });
+		const name = manifestOf(before, { select: { Customer: ['name'] } });
+		const contracts = parseContractRegistry(
+			[registryEntry([shipping], { liveDevices: 7 }), registryEntry([name], { liveDevices: 11 })],
+			'r',
+		).contracts;
+		const changed = coverageTypes();
+		const address = changed.get('Address');
+		address.attributes = address.attributes.filter((/** @type {any} */ a) => a.name !== 'street');
+		address.attributes.push({ name: 'country', type: 'String', nullable: false });
+		const report = checkSchemaAgainstContracts(
+			before,
+			buildSchemaIR({ tables: withShipping(), types: changed }),
+			contracts,
+		);
+		const removed = changeOf(report, 'nestedAttributeRemoved');
+		expect(removed.path).toBe('address.street');
+		expect(removed).toMatchObject({
+			status: 'breaking',
+			liveDevices: 7,
+			contracts: [
+				expect.objectContaining({
+					hash: shipping.hash,
+					breaks: ['read'],
+					reason: 'it reads Address, which it selects whole',
+				}),
+			],
+		});
+		expect(changeOf(report, 'nestedAttributeAdded')).toMatchObject({
+			status: 'breaking',
+			contracts: [expect.objectContaining({ breaks: ['write'], reason: 'it can write Address' })],
+		});
+	});
+});

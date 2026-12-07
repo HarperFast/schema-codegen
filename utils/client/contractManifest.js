@@ -141,6 +141,86 @@ export function isGeneratedManifest(text) {
 }
 
 /**
+ * Checks that a value has the shape of a contract manifest this package can read, so the checks
+ * that consume one fail with a message rather than a TypeError. Its hash is not checked here:
+ * `hashContractManifest` recomputes it.
+ * @param {unknown} value
+ * @param {string} where where the manifest came from, for the message
+ * @returns {asserts value is ContractManifest}
+ */
+export function assertContractManifest(value, where) {
+	const fail = (/** @type {string} */ path, /** @type {string} */ problem) => {
+		throw new Error(`Invalid contract manifest ${where} at ${path}: ${problem}`);
+	};
+	if (!isRecord(value)) fail('$', 'expected an object');
+	const manifest = /** @type {Record<string, any>} */ (value);
+	if (!Number.isInteger(manifest.manifestVersion)) fail('$.manifestVersion', 'expected a number');
+	if (manifest.manifestVersion > MANIFEST_VERSION) {
+		fail(
+			'$.manifestVersion',
+			`version ${manifest.manifestVersion} is newer than this generator reads (${MANIFEST_VERSION})`,
+		);
+	}
+	if (typeof manifest.hash !== 'string' || manifest.hash === '')
+		fail('$.hash', 'expected a string');
+	if (!Number.isInteger(manifest.irVersion)) fail('$.irVersion', 'expected a number');
+	for (const key of ['app', 'build', 'platform']) {
+		if (manifest[key] !== undefined && manifest[key] !== null && typeof manifest[key] !== 'string')
+			fail(`$.${key}`, 'expected a string or null');
+	}
+	if (!Array.isArray(manifest.tables)) fail('$.tables', 'expected an array');
+	if (!Array.isArray(manifest.types)) fail('$.types', 'expected an array');
+	/**
+	 * @param {unknown} fields
+	 * @param {string} path
+	 */
+	const checkFields = (fields, path) => {
+		if (!Array.isArray(fields)) fail(path, 'expected an array');
+		/** @type {unknown[]} */ (fields).forEach((field, index) => {
+			if (
+				!isRecord(field) ||
+				typeof field.name !== 'string' ||
+				!isRecord(field.type) ||
+				typeof field.type.kind !== 'string' ||
+				typeof field.optional !== 'boolean'
+			) {
+				fail(`${path}[${index}]`, 'expected { name, type, optional }');
+			}
+		});
+	};
+	manifest.tables.forEach((/** @type {unknown} */ table, /** @type {number} */ index) => {
+		const path = `$.tables[${index}]`;
+		if (!isRecord(table) || typeof table.database !== 'string' || typeof table.name !== 'string')
+			fail(path, 'expected a table with a database and a name');
+		const entry = /** @type {Record<string, any>} */ (table);
+		checkFields(entry.read, `${path}.read`);
+		for (const key of ['filter', 'write']) {
+			if (
+				!Array.isArray(entry[key]) ||
+				!entry[key].every((/** @type {unknown} */ name) => typeof name === 'string')
+			)
+				fail(`${path}.${key}`, 'expected an array of field names');
+		}
+	});
+	manifest.types.forEach((/** @type {unknown} */ type, /** @type {number} */ index) => {
+		if (!isRecord(type) || typeof type.name !== 'string')
+			fail(`$.types[${index}]`, 'expected a named type');
+		checkFields(
+			/** @type {Record<string, any>} */ (type).attributes,
+			`$.types[${index}].attributes`,
+		);
+	});
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, any>}
+ */
+function isRecord(value) {
+	return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
  * @param {ContractManifest} manifest
  * @returns {string}
  */

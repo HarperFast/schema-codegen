@@ -340,11 +340,19 @@ npx @harperfast/schema-codegen schema check previous-schema.json client/harper-s
   		],
   		"liveDevices": 1204, // null when unknown
   		"lastSeen": "<ISO 8601>",
-  		"status": "live", // "retired" contracts are not checked
+  		"status": "active", // "retired" contracts are not checked; any other status is live
   		"reasonCode": null, // why a contract was retired: a stable code...
   		"reason": null, // ...and its English text
   	},
   ]
+  ```
+
+  An `http(s):` registry is sent the `SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION` environment variable,
+  when set, as its `Authorization` header, so credentials stay out of the command line and the URL:
+
+  ```bash
+  SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION="Basic $(printf '%s' "$REGISTRY_USER:$REGISTRY_PASSWORD" | base64)" \
+    npx @harperfast/schema-codegen schema check previous-schema.json client/harper-schema.json --against https://registry.example.com/ContractRegistry
   ```
 
 Each change `diff` reports is judged against what each live contract selects:

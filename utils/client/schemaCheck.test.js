@@ -21,7 +21,7 @@ const newer = [manifestOf(irAt('active'), NEWER, 'swift')];
 /**
  * @param {{ olderStatus?: string | null }} [options] null leaves the older contract out
  */
-function registry({ olderStatus = 'live' } = {}) {
+function registry({ olderStatus = 'active' } = {}) {
 	return parseContractRegistry(
 		[
 			...(olderStatus === null

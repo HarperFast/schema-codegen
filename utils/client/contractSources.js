@@ -40,12 +40,13 @@ const FETCH_TIMEOUT_MS = 30_000;
  * or an `http(s):` URL that answers with the registry's read format. A manifest read from a file
  * counts as live, with no device count; builds whose manifests share a hash share a contract.
  * @param {string} source
- * @param {{ cwd: string, fetch?: typeof globalThis.fetch }} options
+ * @param {{ cwd: string, fetch?: typeof globalThis.fetch, authorization?: string }} options
+ *   `authorization` is sent as the `Authorization` header of an `http(s):` request
  * @returns {Promise<ContractSource>}
  */
-export async function loadContracts(source, { cwd, fetch = globalThis.fetch }) {
+export async function loadContracts(source, { cwd, fetch = globalThis.fetch, authorization }) {
 	if (/^https?:\/\//i.test(source)) {
-		return parseContractRegistry(await fetchJSON(source, fetch), source);
+		return parseContractRegistry(await fetchJSON(source, fetch, authorization), source);
 	}
 	let location;
 	if (/^file:/i.test(source)) {
@@ -257,13 +258,14 @@ function looksLikeManifest(value) {
 /**
  * @param {string} url
  * @param {typeof globalThis.fetch} fetch
+ * @param {string | undefined} authorization
  * @returns {Promise<unknown>}
  */
-async function fetchJSON(url, fetch) {
+async function fetchJSON(url, fetch, authorization) {
 	let response;
 	try {
 		response = await fetch(url, {
-			headers: { accept: 'application/json' },
+			headers: { accept: 'application/json', ...(authorization ? { authorization } : {}) },
 			signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
 		});
 	} catch (error) {

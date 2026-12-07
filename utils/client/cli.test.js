@@ -347,7 +347,7 @@ describe('schema-codegen CLI', () => {
 		const manifest = JSON.parse(
 			fs.readFileSync(path.join(directory, 'ios', 'harper-contract-manifest.json'), 'utf8'),
 		);
-		expect(manifest.functions).toEqual(['ping', 'spendSummary']);
+		expect(manifest).toMatchObject({ manifestVersion: 2, functions: ['ping', 'spendSummary'] });
 
 		stdout = [];
 		expect(await run(['contract', 'check', 'ios', '--ir', 'ir.json'])).toBe(0);
@@ -361,9 +361,9 @@ describe('schema-codegen CLI', () => {
 		expect(stdout.join('')).toBe(
 			[
 				'breaking: 1 change checked against 1 live contract',
-				'breaking: function spendSummary is no longer declared by any sync profile (sync profile "my-orders" no longer declares it)',
+				'breaking: function spendSummary is no longer declared by sync profile "my-orders" (no longer in its functions); no sync profile declares it now',
 				'  for builds com.example.shop 1.0 (swift)',
-				`    ${manifest.hash.slice(0, 12)} breaks call: it calls spendSummary`,
+				`    ${manifest.hash.slice(0, 12)} breaks call: it calls spendSummary, and no profile it keeps declares it now`,
 				'',
 			].join('\n'),
 		);

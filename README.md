@@ -239,14 +239,19 @@ an unknown table or field, a relationship, or a field that embeds a table the co
 select is an error, and nothing is regenerated.
 
 `functions` lists the functions the client calls; leave it out, or write `[]`, when it calls none.
-Each must be declared by a sync profile the client keeps. Calling a function no profile declares,
-or one whose profile the contract leaves out, is an error. The manifest lists the functions but not
-what they read: the server owns their reads, which can change without changing the build.
+Each must be declared by a sync profile the client keeps: one whose every table the contract
+selects. Calling a function no profile declares, or one whose profile the contract leaves out, is an
+error. The manifest lists the functions but not what they read: the server owns their reads, which
+can change without changing the build.
+
+A manifest that lists functions is `manifestVersion` 2, which schema-codegen 2.3.0 and earlier
+refuse rather than ignore its functions. A manifest that lists none stays version 1, as every
+manifest was before, and keeps its hash.
 
 The manifest hash is the SHA-256 of the canonical JSON (keys sorted) of the manifest's
-`{ manifestVersion, irVersion, tables, types, functions }`, with `functions` left out when the
-client calls none, so a manifest without functions hashes as it did before functions were listed.
-It stays the same across regenerations while nothing the client selected or calls changes, and does
+`{ manifestVersion, irVersion, tables, types, functions }`, with `functions` sorted and left out
+when the client calls none, so a manifest without functions hashes as it did before functions were
+listed. It stays the same across regenerations while nothing the client selected or calls changes, and does
 not depend on the app, platform, build or generator, so builds that depend on the same fields and
 call the same functions share it. A build that calls a different set of functions gets its own
 hash. A field the server adds to a table listed field by field, or to a table the contract does not
@@ -344,8 +349,9 @@ It fails (exit 1) when a manifest selects:
   days: a field fails the day after its sunset. Use `--date YYYY-MM-DD` to judge sunsets against
   another day, such as a planned release date.
 
-It also fails when a manifest calls a function that no sync profile in the schema declares any
-more (`FUNCTION_MISSING`).
+It also fails when a manifest calls a function that no sync profile the build keeps declares any
+more (`FUNCTION_MISSING`). A build keeps the profiles whose every table it selects, so a function
+moved to a profile that covers a table the build does not select counts as missing.
 
 A deprecated field whose sunset has not passed is a warning that gives the reason and the sunset
 date, and so is a field required on insert that a client can write the table without, since its
@@ -419,10 +425,17 @@ Each change `diff` reports is judged against what each live contract selects:
   field is breaking even when the field is optional, because the clients that select it lose its
   data. A breaking change lists the devices (from a registry) and the builds it breaks.
 
-A function that a sync profile declares in the current schema and none declares in the proposed
-one is a `functionRemoved` change, which names the `function` instead of a table. It breaks
-(`breaks call`) the live contracts that call it, and is safe otherwise. This includes a profile
-that is left out for an error, such as a function that reads a removed field.
+Sync profiles are judged by the contracts that keep them (that select every table a profile
+covers). These changes name the `profile` or `function` instead of a table:
+
+- `profileRemoved`: a profile of the current schema that the proposed one does not have, because it
+  was removed or is left out for errors (such as a function that reads a removed field). It breaks
+  (`breaks sync`) every live contract that keeps it, whether or not the contract calls its
+  functions.
+- `functionRemoved`: a function that some profile stops declaring. It breaks (`breaks call`) a live
+  contract that calls it when a profile the contract keeps declared it before and none does now, so
+  moving a function to a profile that covers a table the contract does not select breaks the
+  contract too.
 
 A nested type is selected whole, so a change inside one is judged by whether a contract reaches
 that type from the changed table. A new required field, or a field that becomes required, breaks

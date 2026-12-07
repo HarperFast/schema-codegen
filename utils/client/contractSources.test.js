@@ -11,7 +11,7 @@ import {
 	OLDER,
 	registryEntry,
 } from '../../test/fixtures/contractLifecycle.js';
-import { MANIFEST_FILE, serializeContractManifest } from './contractManifest.js';
+import { MANIFEST_FILE, MANIFEST_VERSION, serializeContractManifest } from './contractManifest.js';
 import { loadContracts, parseContractRegistry, readContractManifest } from './contractSources.js';
 
 const swift = manifestOf(irAt('active'), OLDER, 'swift');
@@ -318,7 +318,10 @@ describe('contract sources', () => {
 			'builds that are not an array',
 		);
 		expect(() =>
-			parseContractRegistry([{ ...entry, manifest: { ...newer, manifestVersion: 2 } }], 'r'),
+			parseContractRegistry(
+				[{ ...entry, manifest: { ...newer, manifestVersion: MANIFEST_VERSION + 1 } }],
+				'r',
+			),
 		).toThrow('newer than this generator reads');
 		const minimal = parseContractRegistry([{ hash: newer.hash, manifest: newer }], 'r');
 		expect(minimal.contracts[0]).toMatchObject({ builds: [], liveDevices: null, status: 'active' });

@@ -480,17 +480,18 @@ shipped. The declaration is a **contract manifest**, emitted with every generate
   `omitted` enters the table contract hash only when present, and an embedding table's hash covers
   it through the embedded table's shape.
 - **Functions.** `functions` lists the sync profile functions the build calls (`[]` or absent: none).
-  `applyClientContract` checks each against the profiles the client keeps after narrowing; a
-  function no kept profile declares is an error that says whether its profile was dropped by the
-  selection, left out for errors, or never declared it. The manifest lists the names, sorted, and
-  leaves out their reads: the server owns them, and they can change without changing the build.
+  `applyClientContract` checks each against the profiles the client keeps after narrowing (those
+  whose every table it selects); a function no kept profile declares is an error that says whether
+  its profile was dropped by the selection, left out for errors, or never declared it. The manifest
+  lists the names, sorted, and leaves out their reads: the server owns them, and they can change
+  without changing the build.
 - **Publication.** A manifest is never written over a file at its path that does not parse as a
   generated manifest, so a contract kept in the package directory is safe.
 - **Manifest** (`harper-contract-manifest.json` at the package root; `buildContractManifest`):
 
 ```jsonc
 {
-	"manifestVersion": 1,
+	"manifestVersion": 2, // 1 when it lists no functions
 	"hash": "<sha256 hex>", // HarperSchema.manifestHash / MANIFEST_HASH
 	"app": "com.example.shop", // null without a contract
 	"platform": "swift", // or "kotlin"
@@ -517,6 +518,9 @@ shipped. The declaration is a **contract manifest**, emitted with every generate
 }
 ```
 
+`manifestVersion` is the oldest version that can read the manifest (`manifestVersionOf`): 2 when it
+lists functions, 1 when it lists none. `MANIFEST_VERSION` (2) is the newest this package reads.
+
 `generator` is the schema-codegen that wrote the manifest (`GENERATOR`), not the one recorded in the
 IR it was generated from: a newer codegen generating from an older IR file says so. It is not
 hashed.
@@ -529,19 +533,17 @@ hashed.
   the same fields and call the same functions share it. Nested types and `'*'` tables are
   selected whole: a field added to one is selected by the next generation. Whether a table can be replaced in full is a request shape,
   not a field dependency, and is not part of it either.
-- **`manifestVersion` stays 1 for `functions`.** Read literally, "bump it whenever what a manifest
-  lists, or how its hash is computed, changes" calls for 2. The version is in the hash so that one
-  hash can never stand for two different contracts. Bumping it would rehash every manifest already
-  published, so every shipped build would lose its contract, and it would add no safety. A manifest
-  that calls no functions hashes exactly as in 2.3.0 and means the same thing. A manifest that
-  calls functions hashes over a member that no earlier version wrote, so it cannot match an earlier
-  hash. A reader that predates `functions` fails closed on such a manifest: the hash it recomputes
-  without the member does not match (`MANIFEST_HASH_MISMATCH` in `contract check`, exit 2 for a
-  registry). The rule now reads: bump for a change to what a member means, or to how an
-  earlier version's manifest hashes; a new member hashed only when present needs no bump. One
-  consequence: a 2.3.0 manifest, which does not say what it calls, shares its hash with a later
-  manifest of the same selection that calls nothing. A registry that recorded functions for that
-  hash by hand keeps them, which over-syncs but never under-syncs.
+- **`manifestVersion` 2 adds `functions`, and only a manifest that lists some is version 2.** The
+  version is in the hash, so writing every manifest as 2 would rehash every manifest already
+  published and every shipped build would lose its contract. Leaving every manifest at 1 would keep
+  hashes but let a 2.3.0 reader take a manifest with functions for one without: its `schema check
+  --against <dir>` groups manifests by the hash it recomputes, so it only warns and then checks the
+  manifest without its functions. As the oldest version that can read it, a manifest that lists no
+  functions stays version 1 with its 2.3.0 hash, and one that lists some is version 2, which 2.3.0
+  refuses (`newer than this generator reads`, exit 2 in both checks). `assertContractManifest`
+  refuses a version that does not match the list, so a contract has one hash. The hash sorts
+  `functions` itself, so its order never matters. A 2.3.0 manifest does not say what its build
+  calls, so the checks treat it as calling nothing.
 
 ## Contract checks
 
@@ -558,10 +560,12 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
   carrying `deprecationText`. A field required on insert that a
   writing manifest does not send is a warning, `INSERT_REJECTED`, as the generator warns when it
   generates such a client, and so is a `filter` field outside the IR's `query` projection,
-  `FILTER_NOT_INDEXED`. A function in the manifest's `functions` that no profile in the IR
-  declares is an error, `FUNCTION_MISSING` (with `function` in place of a table). It does not ask
-  whether the declaring profile covers only tables the build selects. `checkContractManifests`
-  validates the IR once for a batch. Exit 1 on any error.
+  `FILTER_NOT_INDEXED`. A function in the manifest's `functions` that no profile the build keeps
+  declares is an error, `FUNCTION_MISSING` (with `function` in place of a table). The build keeps
+  the profiles whose every table its manifest lists (`profilesCoveredBy`), as `applyClientContract`
+  kept them when it was generated, so a function declared only by a profile covering a table the
+  build does not select is missing too. `checkContractManifests` validates the IR once for a
+  batch. Exit 1 on any error.
 - **`schema check <from-ir> <to-ir> --against <source> [--json]`**
   (`checkSchemaAgainstContracts`) runs `diffSchemaIR(from, to)` once and judges each change
   against each live contract's manifest, so no per-contract IR is rebuilt and a selection that no
@@ -608,12 +612,20 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
   - An `indexChanged` that drops a top-level index stays `safe`, and adds a report-level
     `FILTER_NOT_INDEXED` warning (`filterWarnings`) for the live contracts whose `filter` holds
     the field.
-  - **Functions.** A function some profile declares in `from` and none declares in `to` is a
-    `functionRemoved` change (`function`, the `profiles` that declared it, `breaks: ['call']`, no
-    `database` or `table`), breaking for the live contracts whose `functions` hold it. Its message
-    says whether each profile was removed, no longer declares it, or is left out of `to` for an
-    error, such as a read of a removed attribute. A function that moves to another profile is still
-    declared. A change to a function's reads is the server's and breaks no build.
+  - **Profiles and functions.** Each view records the profiles the contract keeps in `from` and in
+    `to` (`profilesCoveredBy`: every table of the profile is in the manifest). A profile of `from`
+    missing from `to`, removed or refused by the normalizer (such as a function that reads a
+    removed attribute), is a `profileRemoved` change (`profile`, its `tables`, `breaks:
+    ['sync']`), breaking for every live contract that keeps it in `from`, whether or not it calls
+    the profile's functions. A function that some profile of `from` declares and that profile does
+    not declare in `to` is a `functionRemoved` change (`function`, the `profiles` that stopped
+    declaring it, `breaks: ['call']`), breaking for a live contract that calls it when a profile it
+    keeps declares it in `from` and none does in `to`. So a function moved to a profile that covers
+    a table the contract does not select breaks the contract, and one moved to another profile it
+    keeps does not. Neither change carries a `database` or `table`. A contract that keeps a profile
+    only because it selects every table may never have synced through it, which over-reports, never
+    under-reports. A change to a function's reads is the server's and breaks no build. A profile that
+    gains a table a contract does not select is not reported.
   - A change's status is the worst over the live contracts; its `liveDevices` sums the contracts
     at that status (null when the source has no counts) and `builds` lists their builds.
 - **Sources** (`loadContracts`): a directory (recursive, following symbolic links once each;

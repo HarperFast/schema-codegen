@@ -2,7 +2,7 @@
 /** @import { ContractManifest, ManifestField } from './contractManifest.js' */
 import { deprecationText } from '../deprecation.js';
 import { canonicalJSON } from './canonicalHash.js';
-import { hashContractManifest } from './contractManifest.js';
+import { hashContractManifest, profilesCoveredBy } from './contractManifest.js';
 import { assertSchemaIR } from './validateSchemaIR.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -30,8 +30,8 @@ const DIRECT_REFERENCE =
 /**
  * Checks a client's contract manifest against a schema IR: whether the schema still serves every
  * table and field the client selects, with the type and optionality the client was generated
- * with, and still accepts the writes the client can send, and whether a sync profile still declares
- * every function the client calls. A selected field past its sunset date, or whose sunset is not
+ * with, and still accepts the writes the client can send, and whether a sync profile the client
+ * keeps (one whose every table it selects) still declares every function the client calls. A selected field past its sunset date, or whose sunset is not
  * `YYYY-MM-DD`, is an error; a deprecated one is a warning that carries the reason and sunset date.
  * @param {ContractManifest} manifest a manifest that passed `assertContractManifest`
  * @param {SchemaIR} ir the schema the client will meet
@@ -205,14 +205,33 @@ function checkValidated(manifest, ir, date) {
 		}
 	}
 
-	const declared = new Set(
-		ir.profiles.flatMap((profile) => (profile.functions ?? []).map((entry) => entry.name)),
-	);
+	// A build can call only the functions of the profiles it keeps: those whose every table it
+	// selects, as when it was generated.
+	const covered = new Set(profilesCoveredBy(manifest, ir.profiles));
 	for (const name of manifest.functions ?? []) {
-		if (declared.has(name)) continue;
+		const declaring = ir.profiles.filter((profile) =>
+			(profile.functions ?? []).some((entry) => entry.name === name),
+		);
+		if (declaring.some((profile) => covered.has(profile))) continue;
+		const where = declaring
+			.map((profile) => {
+				const unselected = profile.tables
+					.filter(
+						(entry) =>
+							!manifest.tables.some(
+								(table) => table.database === entry.database && table.name === entry.table,
+							),
+					)
+					.map((entry) => `${entry.database}.${entry.table}`);
+				return `"${profile.name}" covers ${unselected.join(', ')}, which it does not select`;
+			})
+			.join('; ');
 		report('error', 'FUNCTION_MISSING', {
 			function: name,
-			message: `function ${name} is not declared by any sync profile in the schema, and this client calls it`,
+			message:
+				declaring.length === 0
+					? `function ${name} is not declared by any sync profile in the schema, and this client calls it`
+					: `this client calls function ${name}, which only sync profiles it does not keep declare: ${where}`,
 		});
 	}
 

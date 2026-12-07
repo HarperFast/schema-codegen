@@ -1,8 +1,9 @@
-/** @import { IRObjectType, IRTable, IRType, SchemaIR } from './irTypes.js' */
+/** @import { IRObjectType, IRProfile, IRTable, IRType, SchemaIR } from './irTypes.js' */
 /** @import { BreakAxis, SchemaChange } from './diffSchemaIR.js' */
 /** @import { ContractBuild, RegisteredContract } from './contractSources.js' */
 /** @import { ManifestField } from './contractManifest.js' */
 import { computedServesNonNull } from './contractCheck.js';
+import { profilesCoveredBy } from './contractManifest.js';
 import { diffSchemaIR } from './diffSchemaIR.js';
 import { compareText } from './syncProfiles.js';
 
@@ -26,8 +27,8 @@ const NULLABLE_KINDS = new Set(['attributeBecameNullable', 'nestedAttributeBecam
  * @typedef {'safe' | 'shim' | 'breaking'} CheckStatus `shim`: safe because the old field stays,
  *   `@deprecated` and `@computed(from:)` over its replacement
  *
- * @typedef {BreakAxis | 'call'} CheckAxis `call`: the client calls a function the schema no longer
- *   declares
+ * @typedef {BreakAxis | 'call' | 'sync'} CheckAxis `call`: the client calls a function no profile it
+ *   keeps declares any more; `sync`: a profile the client keeps is gone
  *
  * @typedef {Object} ContractVerdict
  * @property {string} hash the contract's manifest hash
@@ -37,14 +38,23 @@ const NULLABLE_KINDS = new Set(['attributeBecameNullable', 'nestedAttributeBecam
  * @property {number | null} liveDevices
  * @property {ContractBuild[]} builds
  *
- * @typedef {Object} FunctionChange a sync profile function that no profile declares any more
+ * @typedef {Object} FunctionChange a sync profile function that some profiles stopped declaring
  * @property {'functionRemoved'} kind
  * @property {string} function
- * @property {string[]} profiles the profiles that declared it in the current schema
+ * @property {string[]} profiles the profiles that declare it in the current schema and do not in
+ *   the proposed one
  * @property {['call']} breaks
  * @property {string} message
  *
- * @typedef {(SchemaChange | FunctionChange) & {
+ * @typedef {Object} ProfileChange a sync profile the proposed schema no longer has: removed, or
+ *   left out because it has errors
+ * @property {'profileRemoved'} kind
+ * @property {string} profile
+ * @property {{ database: string, table: string }[]} tables the tables it covered
+ * @property {['sync']} breaks
+ * @property {string} message
+ *
+ * @typedef {(SchemaChange | FunctionChange | ProfileChange) & {
  *   replaces?: string[],
  *   status: CheckStatus,
  *   contracts: ContractVerdict[],
@@ -52,8 +62,8 @@ const NULLABLE_KINDS = new Set(['attributeBecameNullable', 'nestedAttributeBecam
  *   builds: ContractBuild[],
  * }} CheckedChange `contracts` holds the live contracts the change breaks or that rely on a shim;
  *   `liveDevices` and `builds` total those at the change's status. `liveDevices` is null when the
- *   source does not count devices. A function change names its `function` in place of a
- *   `database` and `table`.
+ *   source does not count devices. A function or profile change names its `function` or
+ *   `profile` in place of a `database` and `table`.
  *
  * @typedef {Object} CheckedContract
  * @property {string} hash
@@ -102,6 +112,8 @@ const NULLABLE_KINDS = new Set(['attributeBecameNullable', 'nestedAttributeBecam
  * @property {RegisteredContract} contract
  * @property {Map<string, TableView>} tables
  * @property {Set<string>} functions the functions the build calls
+ * @property {{ from: IRProfile[], to: IRProfile[] }} keeps the profiles the build keeps in each
+ *   schema: those whose every table it selects
  */
 
 /**
@@ -114,8 +126,9 @@ const NULLABLE_KINDS = new Set(['attributeBecameNullable', 'nestedAttributeBecam
  * - **breaking**: a live contract selects what it removes or breaks. Removing a selected field is
  *   breaking even when the field is optional, since the clients that select it lose its data. A
  *   shimmed field a contract can write is breaking for writes, because a computed attribute
- *   rejects them. A function that no sync profile declares any more breaks the contracts that
- *   call it.
+ *   rejects them. A sync profile that is gone, removed or left out for errors, breaks the
+ *   contracts that keep it, and a function no profile a contract keeps declares any more breaks the
+ *   contracts that call it.
  *
  * A contract is not live, and is not checked, when its status is `retired`, or when devices have
  * used it but none is counted now (`liveDevices` 0 with a `lastSeen`).
@@ -131,6 +144,8 @@ export function checkSchemaAgainstContracts(from, to, contracts) {
 		toTables: new Map(to.tables.map((table) => [tableKey(table), table])),
 		fromTypes: new Map(from.types.map((type) => [type.name, type])),
 		toTypes: new Map(to.types.map((type) => [type.name, type])),
+		fromProfiles: from.profiles,
+		toProfiles: to.profiles,
 	};
 	const views = contracts.filter(isLive).map((contract) => viewOf(contract, schemas));
 
@@ -139,10 +154,10 @@ export function checkSchemaAgainstContracts(from, to, contracts) {
 		...unwritableChanges(diff.changes, schemas),
 	];
 	/**
-	 * @template {SchemaChange | FunctionChange} C
+	 * @template {SchemaChange | FunctionChange | ProfileChange} C
 	 * @param {C} change
 	 * @param {(view: ContractView) => Omit<ContractVerdict, 'hash' | 'liveDevices' | 'builds'> | null} judge
-	 * @returns {C & Omit<CheckedChange, keyof SchemaChange | keyof FunctionChange>}
+	 * @returns {C & Omit<CheckedChange, keyof SchemaChange | keyof FunctionChange | keyof ProfileChange>}
 	 */
 	const judged = (change, judge) => {
 		/** @type {ContractVerdict[]} */
@@ -178,13 +193,26 @@ export function checkSchemaAgainstContracts(from, to, contracts) {
 			const location = locate(change, schemas);
 			return judged(change, (view) => classify(change, location, view));
 		}),
+		...removedProfiles(from, to).map((change) =>
+			judged(change, (view) =>
+				view.keeps.from.some((profile) => profile.name === change.profile)
+					? {
+							status: /** @type {const} */ ('breaking'),
+							breaks: [/** @type {const} */ ('sync')],
+							reason: `it keeps this profile: it selects ${change.tables.map((entry) => `${entry.database}.${entry.table}`).join(', ')}`,
+						}
+					: null,
+			),
+		),
 		...removedFunctions(from, to).map((change) =>
 			judged(change, (view) =>
-				view.functions.has(change.function)
+				view.functions.has(change.function) &&
+				view.keeps.from.some((profile) => declares(profile, change.function)) &&
+				!view.keeps.to.some((profile) => declares(profile, change.function))
 					? {
 							status: /** @type {const} */ ('breaking'),
 							breaks: [/** @type {const} */ ('call')],
-							reason: `it calls ${change.function}`,
+							reason: `it calls ${change.function}, and no profile it keeps declares it now`,
 						}
 					: null,
 			),
@@ -248,9 +276,52 @@ function filterWarnings(changes, { toTables }, views) {
 }
 
 /**
- * The functions some sync profile declares in `from` and none declares in `to`. A profile the
- * normalizer refused is not in `to`, so a function whose reads name a removed attribute is
- * reported here as well.
+ * Why a profile of `from` is missing from `to`: the normalizer refused it, or it was removed.
+ * @param {string} profile
+ * @param {SchemaIR} to
+ * @returns {string | null} the first error that left it out, or null when it was removed
+ */
+function refusal(profile, to) {
+	return (
+		to.diagnostics.find(
+			(diagnostic) => diagnostic.level === 'error' && diagnostic.profile === profile,
+		)?.message ?? null
+	);
+}
+
+/**
+ * The profiles of `from` that `to` does not have. A profile the normalizer refuses, such as one
+ * whose function reads a removed attribute, is left out of `to` like a removed one.
+ * @param {SchemaIR} from
+ * @param {SchemaIR} to
+ * @returns {ProfileChange[]}
+ */
+function removedProfiles(from, to) {
+	const kept = new Set(to.profiles.map((profile) => profile.name));
+	/** @type {ProfileChange[]} */
+	const changes = [];
+	for (const profile of [...from.profiles].sort((a, b) => compareText(a.name, b.name))) {
+		if (kept.has(profile.name)) continue;
+		const error = refusal(profile.name, to);
+		changes.push({
+			kind: 'profileRemoved',
+			profile: profile.name,
+			tables: profile.tables.map(({ database, table }) => ({ database, table })),
+			breaks: ['sync'],
+			message:
+				error === null
+					? `sync profile "${profile.name}" was removed`
+					: `sync profile "${profile.name}" is left out for errors: ${error}`,
+		});
+	}
+	return changes;
+}
+
+/**
+ * The functions that some profile declares in `from` and no longer declares in `to`, because the
+ * profile dropped the function, was removed, or was left out for errors. Whether that breaks a
+ * contract depends on the profiles the contract keeps, so a function that moves to a profile
+ * covering a table a contract does not select is reported too.
  * @param {SchemaIR} from
  * @param {SchemaIR} to
  * @returns {FunctionChange[]}
@@ -259,31 +330,44 @@ function removedFunctions(from, to) {
 	const before = declaredFunctions(from);
 	const after = declaredFunctions(to);
 	const kept = new Set(to.profiles.map((profile) => profile.name));
-	const refused = new Set(
-		to.diagnostics
-			.filter((diagnostic) => diagnostic.level === 'error' && diagnostic.profile !== undefined)
-			.map((diagnostic) => diagnostic.profile),
-	);
 	/** @type {FunctionChange[]} */
 	const changes = [];
 	for (const [name, profiles] of [...before].sort(([a], [b]) => compareText(a, b))) {
-		if (after.has(name)) continue;
-		const why = profiles.map((profile) =>
-			kept.has(profile)
-				? `sync profile "${profile}" no longer declares it`
-				: refused.has(profile)
-					? `sync profile "${profile}" has errors and is left out`
-					: `sync profile "${profile}" was removed`,
+		const still = after.get(name) ?? [];
+		const lost = profiles.filter((profile) => !still.includes(profile));
+		if (lost.length === 0) continue;
+		const why = lost.map(
+			(profile) =>
+				`"${profile}" (${
+					kept.has(profile)
+						? 'no longer in its functions'
+						: refusal(profile, to) === null
+							? 'profile removed'
+							: 'profile left out for errors'
+				})`,
 		);
 		changes.push({
 			kind: 'functionRemoved',
 			function: name,
-			profiles,
+			profiles: lost,
 			breaks: ['call'],
-			message: `function ${name} is no longer declared by any sync profile (${why.join('; ')})`,
+			message: `function ${name} is no longer declared by sync profile${lost.length === 1 ? '' : 's'} ${why.join(', ')}; ${
+				still.length === 0
+					? 'no sync profile declares it now'
+					: `it is declared only by ${still.map((profile) => `"${profile}"`).join(', ')} now`
+			}`,
 		});
 	}
 	return changes;
+}
+
+/**
+ * @param {IRProfile} profile
+ * @param {string} name
+ * @returns {boolean}
+ */
+function declares(profile, name) {
+	return (profile.functions ?? []).some((entry) => entry.name === name);
 }
 
 /**
@@ -307,6 +391,8 @@ function declaredFunctions(ir) {
  * @property {Map<string, IRTable>} toTables
  * @property {Map<string, IRObjectType>} fromTypes
  * @property {Map<string, IRObjectType>} toTypes
+ * @property {IRProfile[]} fromProfiles
+ * @property {IRProfile[]} toProfiles
  */
 
 /**
@@ -628,7 +714,7 @@ function locate(change, { fromTables, toTables, fromTypes, toTypes }) {
  * @param {Schemas} schemas
  * @returns {ContractView}
  */
-function viewOf(contract, { fromTables, toTables, fromTypes, toTypes }) {
+function viewOf(contract, { fromTables, toTables, fromTypes, toTypes, fromProfiles, toProfiles }) {
 	const { manifest } = contract;
 	const shippedTypes = new Map(manifest.types.map((type) => [type.name, type.attributes]));
 	/**
@@ -699,7 +785,15 @@ function viewOf(contract, { fromTables, toTables, fromTypes, toTypes }) {
 			writtenPairs,
 		});
 	}
-	return { contract, tables, functions: new Set(manifest.functions ?? []) };
+	return {
+		contract,
+		tables,
+		functions: new Set(manifest.functions ?? []),
+		keeps: {
+			from: profilesCoveredBy(manifest, fromProfiles),
+			to: profilesCoveredBy(manifest, toProfiles),
+		},
+	};
 }
 
 /**

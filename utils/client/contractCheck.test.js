@@ -303,9 +303,44 @@ describe('checkContractManifest', () => {
 	it('fails a manifest whose function list was edited after generation', () => {
 		const ir = irAt('active', undefined, functionProfiles());
 		const manifest = manifestOf(ir, { ...OLDER, functions: ['priceBand'] });
-		const edited = { ...manifest, functions: [] };
+		const edited = { ...manifest, functions: ['priceBand', 'spendSummary'] };
 		expect(
 			checkContractManifest(edited, ir, { date: BEFORE_SUNSET }).errors.map((error) => error.code),
-		).toEqual(['MANIFEST_HASH_MISMATCH']);
+		).toContain('MANIFEST_HASH_MISMATCH');
+	});
+
+	it('accepts only functions that a profile the build keeps declares', () => {
+		// The build selects Order but not Product, so it keeps my-orders and not storefront.
+		const contract = {
+			...OLDER,
+			select: { Order: ['status'] },
+			functions: ['spendSummary'],
+		};
+		const manifest = manifestOf(irAt('active', undefined, functionProfiles()), contract);
+		const moved = functionProfiles();
+		/** @type {any} */ (moved.profiles.storefront.functions).spendSummary = {
+			reads: { Product: ['price'] },
+		};
+		delete (/** @type {any} */ (moved.profiles['my-orders'].functions).spendSummary);
+		const result = checkContractManifest(manifest, irAt('active', undefined, moved), {
+			date: BEFORE_SUNSET,
+		});
+		expect(result.errors).toEqual([
+			{
+				level: 'error',
+				code: 'FUNCTION_MISSING',
+				function: 'spendSummary',
+				message:
+					'this client calls function spendSummary, which only sync profiles it does not keep declare: "storefront" covers data.Product, which it does not select',
+			},
+		]);
+		// A build that selects Product as well keeps storefront, and can call it there.
+		const both = manifestOf(irAt('active', undefined, functionProfiles()), {
+			...contract,
+			select: { Order: ['status'], Product: ['price'] },
+		});
+		expect(
+			checkContractManifest(both, irAt('active', undefined, moved), { date: BEFORE_SUNSET }).errors,
+		).toEqual([]);
 	});
 });

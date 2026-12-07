@@ -52,7 +52,8 @@ describe('buildContractManifest', () => {
 	it('splits each table into the fields read, filtered and sorted on, and written', () => {
 		const manifest = manifestOf(narrow, { build: '3.1 (40)' });
 		expect(manifest).toMatchObject({
-			manifestVersion: MANIFEST_VERSION,
+			// A manifest that calls no functions is version 1, as it always was.
+			manifestVersion: 1,
 			app: 'com.example.shop',
 			platform: 'swift',
 			build: '3.1 (40)',
@@ -199,10 +200,19 @@ describe('manifest functions', () => {
 	it('changes the hash when the list changes, whatever its order', () => {
 		const none = manifestOf(narrow).hash;
 		const one = calling(['spendSummary']).hash;
-		const two = calling(['spendSummary', 'ping']).hash;
-		expect(new Set([none, one, two]).size).toBe(3);
-		expect(calling(['ping', 'spendSummary']).hash).toBe(two);
-		expect(calling(['spendSummary', 'ping', 'ping']).hash).toBe(two);
+		const two = calling(['spendSummary', 'ping']);
+		expect(new Set([none, one, two.hash]).size).toBe(3);
+		expect(calling(['ping', 'spendSummary']).hash).toBe(two.hash);
+		expect(calling(['spendSummary', 'ping', 'ping']).hash).toBe(two.hash);
+		// The hash sorts the list itself, so a list written in another order hashes the same.
+		expect(hashContractManifest({ ...two, functions: ['spendSummary', 'ping'] })).toBe(two.hash);
+	});
+
+	it('is version 2 when it lists functions, and version 1, as before, when it lists none', () => {
+		expect(MANIFEST_VERSION).toBe(2);
+		expect(calling(['ping']).manifestVersion).toBe(2);
+		expect(calling([]).manifestVersion).toBe(1);
+		expect(manifestOf(narrow).manifestVersion).toBe(1);
 	});
 
 	it('hashes a manifest that calls no functions as 2.3.0 did, so existing builds keep their contracts', () => {
@@ -284,6 +294,22 @@ describe('assertContractManifest', () => {
 		}
 		expect(() => assertContractManifest({ ...manifest, functions: ['ping', 'ping'] }, 'm')).toThrow(
 			'Invalid contract manifest m at $.functions: lists a function twice',
+		);
+	});
+
+	it('refuses a version that does not match the functions, so a contract has one hash', () => {
+		const message =
+			'a manifest that lists functions is version 2, and one that lists none is version 1';
+		const calling = manifestOf({ ...narrow, functions: ['ping'] });
+		expect(() => assertContractManifest({ ...calling, manifestVersion: 1 }, 'm')).toThrow(
+			`$.manifestVersion: expected 2: ${message}`,
+		);
+		const none = manifestOf(narrow);
+		expect(() => assertContractManifest({ ...none, manifestVersion: 2 }, 'm')).toThrow(
+			`$.manifestVersion: expected 1: ${message}`,
+		);
+		expect(() => assertContractManifest({ ...calling, functions: [] }, 'm')).toThrow(
+			`$.manifestVersion: expected 1: ${message}`,
 		);
 	});
 

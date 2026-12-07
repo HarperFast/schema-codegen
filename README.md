@@ -340,12 +340,16 @@ npx @harperfast/schema-codegen schema check previous-schema.json client/harper-s
   		],
   		"liveDevices": 1204, // null when unknown
   		"lastSeen": "<ISO 8601>",
-  		"status": "active", // "retired" contracts are not checked; any other status is live
+  		"status": "active", // or "retired"
   		"reasonCode": null, // why a contract was retired: a stable code...
   		"reason": null, // ...and its English text
   	},
   ]
   ```
+
+  A registry contract is live unless its `status` is `retired`, or devices have used it but none
+  is counted now (`liveDevices` is 0 and `lastSeen` is set). A contract no device has sent yet
+  stays live, since a build's contract is published before the build ships.
 
   An `http(s):` registry is sent the `SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION` environment variable,
   when set, as its `Authorization` header, so credentials stay out of the command line and the URL:

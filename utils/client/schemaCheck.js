@@ -81,7 +81,8 @@ const REMOVAL_KINDS = new Set(['tableRemoved', 'attributeRemoved', 'nestedAttrib
  *   shimmed field a contract can write is breaking for writes, because a computed attribute
  *   rejects them.
  *
- * A contract whose status is `retired` is not live and is not checked.
+ * A contract is not live, and is not checked, when its status is `retired`, or when devices have
+ * used it but none is counted now (`liveDevices` 0 with a `lastSeen`).
  * @param {SchemaIR} from the current schema
  * @param {SchemaIR} to the proposed schema
  * @param {RegisteredContract[]} contracts
@@ -371,7 +372,10 @@ function viewOf(contract) {
  * @returns {boolean}
  */
 function isLive(contract) {
-	return contract.status !== 'retired';
+	if (contract.status === 'retired') return false;
+	// A registry counts the devices seen within its support window. A contract no device has sent
+	// yet stays live: it is published before its build ships.
+	return !(contract.liveDevices === 0 && contract.lastSeen !== null);
 }
 
 /**

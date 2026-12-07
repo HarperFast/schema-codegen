@@ -521,7 +521,9 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
   registry read format
   `[{ hash, manifest, builds: [{ app, platform, build, publishedAt }], liveDevices, lastSeen, status, reasonCode, reason }]`.
   Manifests from files are live with `liveDevices: null` and are grouped by hash. A registry entry
-  whose `status` is `retired` is not live. A registry entry whose manifest hashes differently
+  whose `status` is `retired` is not live; any other status is. An `http(s):` request carries
+  `SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION` as its `Authorization` header: Node's `fetch` refuses
+  credentials embedded in a URL, and an environment variable keeps them out of process listings. A registry entry whose manifest hashes differently
   from `hash` is a warning, not an error: the check uses the selection it carries.
 
 ## Deprecation

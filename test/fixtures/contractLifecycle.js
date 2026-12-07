@@ -117,7 +117,7 @@ export function readOnlyField(manifest, table, field) {
  * @param {import('../../utils/client/contractManifest.js').ContractManifest[]} manifests
  * @param {{ liveDevices?: number | null, status?: string }} [options]
  */
-export function registryEntry(manifests, { liveDevices = 0, status = 'live' } = {}) {
+export function registryEntry(manifests, { liveDevices = 0, status = 'active' } = {}) {
 	return {
 		hash: manifests[0].hash,
 		manifest: manifests[0],

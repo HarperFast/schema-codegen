@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -263,7 +264,7 @@ describe('schema-codegen CLI', () => {
 		};
 		const check = ['schema', 'check', 'deprecated.json', 'removed.json', '--against'];
 
-		expect(await run([...check, writeRegistry('live')])).toBe(1);
+		expect(await run([...check, writeRegistry('active')])).toBe(1);
 		expect(stdout.join('')).toBe(
 			[
 				'breaking: 1 change checked against 2 live contracts',
@@ -283,7 +284,7 @@ describe('schema-codegen CLI', () => {
 			].join('\n'),
 		);
 		stdout = [];
-		expect(await run([...check, writeRegistry('live'), '--json'])).toBe(1);
+		expect(await run([...check, writeRegistry('active'), '--json'])).toBe(1);
 		expect(JSON.parse(stdout.join(''))).toMatchObject({
 			status: 'breaking',
 			changes: [{ kind: 'attributeRemoved', attribute: 'name', liveDevices: 1200 }],
@@ -305,6 +306,49 @@ describe('schema-codegen CLI', () => {
 		expect(await run([...check, 'nowhere'])).toBe(2);
 		expect(await run(['schema'])).toBe(2);
 		expect(stderr.join('')).toContain('schema has one subcommand, check\n');
+	});
+
+	it('sends SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION to an HTTP registry', async () => {
+		writeStage('deprecated.json', 'deprecated');
+		writeStage('removed.json', 'removed');
+		const body = JSON.stringify([
+			registryEntry([manifestOf(irAt('active'), OLDER)], { liveDevices: 3 }),
+		]);
+		const server = http.createServer((request, response) => {
+			if (request.headers.authorization === 'Basic YWRtaW46cHc=') {
+				response.writeHead(200, { 'content-type': 'application/json' }).end(body);
+			} else {
+				response.writeHead(401, 'Unauthorized').end();
+			}
+		});
+		await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+		try {
+			const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+			const argv = [
+				'schema',
+				'check',
+				'deprecated.json',
+				'removed.json',
+				'--against',
+				`http://127.0.0.1:${port}/ContractRegistry`,
+			];
+			/** @param {Record<string, string>} env */
+			const runWith = (env) =>
+				runCli(argv, {
+					stdout: (text) => stdout.push(text),
+					stderr: (text) => stderr.push(text),
+					cwd: directory,
+					env,
+				});
+			expect(await runWith({})).toBe(2);
+			expect(stderr.join('')).toContain('HTTP 401 Unauthorized');
+			expect(await runWith({ SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION: 'Basic YWRtaW46cHc=' })).toBe(
+				1,
+			);
+			expect(stdout.join('')).toContain('  for 3 devices on builds com.example.shop 1.0 (swift)\n');
+		} finally {
+			await new Promise((resolve) => server.close(() => resolve(undefined)));
+		}
 	});
 
 	it('runs as an executable and sets the exit code', () => {

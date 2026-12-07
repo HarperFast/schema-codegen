@@ -86,7 +86,7 @@ describe('contract sources', () => {
 				contracts.map((contract) => [contract.hash, contract.status, contract.liveDevices]),
 			).toEqual([
 				[swift.hash, 'retired', 120],
-				[newer.hash, 'live', 900],
+				[newer.hash, 'active', 900],
 			]);
 			expect(contracts[0]).toMatchObject({
 				reasonCode: 'build.unsupported',
@@ -107,13 +107,15 @@ describe('contract sources', () => {
 		);
 	});
 
-	it('fetches the registry read format over HTTP', async () => {
+	it('fetches the registry read format over HTTP, with an Authorization header', async () => {
 		const body = JSON.stringify([registryEntry([newer], { liveDevices: 900 })]);
-		/** @type {string[]} */
-		const accepts = [];
+		/** @type {(string | undefined)[][]} */
+		const requests = [];
 		const server = http.createServer((request, response) => {
-			accepts.push(String(request.headers.accept));
-			if (request.url === '/contracts') {
+			requests.push([request.headers.accept, request.headers.authorization]);
+			if (request.headers.authorization !== 'Basic YWRtaW46cHc=') {
+				response.writeHead(401).end();
+			} else if (request.url === '/ContractRegistry') {
 				response.writeHead(200, { 'content-type': 'application/json' }).end(body);
 			} else {
 				response.writeHead(404).end('nope');
@@ -122,13 +124,14 @@ describe('contract sources', () => {
 		await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
 		try {
 			const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
-			const { contracts } = await loadContracts(`http://127.0.0.1:${port}/contracts`, {
-				cwd: directory,
-			});
+			const url = `http://127.0.0.1:${port}/ContractRegistry`;
+			const authorization = 'Basic YWRtaW46cHc=';
+			const { contracts } = await loadContracts(url, { cwd: directory, authorization });
 			expect(contracts.map((contract) => contract.liveDevices)).toEqual([900]);
-			expect(accepts).toEqual(['application/json']);
+			expect(requests).toEqual([['application/json', authorization]]);
+			await expect(loadContracts(url, { cwd: directory })).rejects.toThrow('HTTP 401');
 			await expect(
-				loadContracts(`http://127.0.0.1:${port}/elsewhere`, { cwd: directory }),
+				loadContracts(`http://127.0.0.1:${port}/elsewhere`, { cwd: directory, authorization }),
 			).rejects.toThrow('HTTP 404');
 		} finally {
 			await new Promise((resolve) => server.close(() => resolve(undefined)));

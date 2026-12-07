@@ -26,9 +26,11 @@ generate-client  Writes a Swift package and/or Kotlin module from a schema IR fi
                  client's contract manifest; --contract narrows them to the fields it selects.
 diff             Compares two schema IR files; exits 1 when the change breaks an axis in --fail-on.
 contract check   Checks client contract manifests against a schema IR; exits 1 when a manifest
-                 selects a table or field the schema no longer serves, or one past its sunset date.
+                 selects a table or field the schema no longer serves, or one whose sunset date
+                 has arrived.
 schema check     Classifies a schema change against the live contracts in a directory of
-                 manifests or a contract registry; exits 1 when it breaks any of them.
+                 manifests or a contract registry; exits 1 when it breaks any of them. An http(s)
+                 registry is sent SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION as its Authorization header.
 `;
 
 const AXES = ['read', 'write', 'storage'];
@@ -38,6 +40,7 @@ const AXES = ['read', 'write', 'storage'];
  * @property {(text: string) => void} stdout
  * @property {(text: string) => void} stderr
  * @property {string} cwd
+ * @property {Record<string, string | undefined>} [env] defaults to `process.env`
  */
 
 /**
@@ -256,12 +259,18 @@ async function schemaCheck(args, io) {
 	if (!values.against) throw new Error('schema check needs --against <dir|file|url>');
 	const from = readIR(path.resolve(io.cwd, positionals[0]));
 	const to = readIR(path.resolve(io.cwd, positionals[1]));
-	const { contracts, warnings } = await loadContracts(values.against, { cwd: io.cwd });
+	const { contracts, warnings } = await loadContracts(values.against, {
+		cwd: io.cwd,
+		authorization: (io.env ?? process.env)[REGISTRY_AUTHORIZATION] || undefined,
+	});
 	for (const warning of warnings) io.stderr(`warning: ${warning}\n`);
 	const report = checkSchemaAgainstContracts(from, to, contracts);
 	io.stdout(values.json ? `${JSON.stringify(report, null, '\t')}\n` : formatSchemaCheck(report));
 	return report.status === 'breaking' ? 1 : 0;
 }
+
+/** The environment variable holding the `Authorization` header for an `http(s):` registry. */
+const REGISTRY_AUTHORIZATION = 'SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION';
 
 const STATUS_LABELS = { breaking: 'breaking', shim: 'safe with a shim', safe: 'safe' };
 

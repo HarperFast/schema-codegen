@@ -256,6 +256,150 @@ describe('normalizeSyncProfiles', () => {
 	});
 });
 
+describe('normalizeSyncProfiles functions', () => {
+	it('normalizes each function to the attributes it reads, sorted', () => {
+		const { profiles, diagnostics } = normalize({
+			profiles: {
+				'my-orders': {
+					tables: { Order: null, Customer: { database: 'coverage' } },
+					functions: {
+						spendSummary: {
+							reads: { Order: ['customerId', 'amount', 'amount'], 'coverage.Customer': ['name'] },
+						},
+						ping: { reads: {} },
+					},
+				},
+				storefront: { tables: ['Product'] },
+			},
+		});
+		expect(diagnostics).toEqual([]);
+		expect(profiles[0].functions).toEqual([
+			{ name: 'ping', reads: [] },
+			{
+				name: 'spendSummary',
+				reads: [
+					{ database: 'coverage', table: 'Customer', attributes: ['name'] },
+					{ database: 'data', table: 'Order', attributes: ['amount', 'customerId'] },
+				],
+			},
+		]);
+		// A profile without functions has no functions member, so it is shaped and hashed as before.
+		expect(profiles[1]).not.toHaveProperty('functions');
+		expect(
+			normalize({ profiles: { p: { tables: ['Order'], functions: {} } } }).profiles[0],
+		).not.toHaveProperty('functions');
+		expect(
+			normalize({ profiles: { p: { tables: ['Order'], functions: null } } }).profiles[0],
+		).not.toHaveProperty('functions');
+	});
+
+	/** Every profile below has exactly one functions error; each must be left out entirely. */
+	const invalid = /** @type {[string, unknown, string][]} */ ([
+		['functions given as a list', ['spendSummary'], 'PROFILE_FUNCTIONS_INVALID'],
+		['a function without reads', { spendSummary: null }, 'PROFILE_FUNCTIONS_INVALID'],
+		['a function that omits its reads', { spendSummary: {} }, 'PROFILE_FUNCTIONS_INVALID'],
+		['reads given as a list', { spendSummary: { reads: ['Order'] } }, 'PROFILE_FUNCTIONS_INVALID'],
+		[
+			'a mistyped function key',
+			{ spendSummary: { reads: {}, read: { Order: ['amount'] } } },
+			'PROFILE_UNKNOWN_KEY',
+		],
+		[
+			'a function name that is not an identifier',
+			{ 'spend-summary': { reads: {} } },
+			'PROFILE_FUNCTION_NAME_INVALID',
+		],
+		[
+			'a read of a table the profile does not sync',
+			{ spendSummary: { reads: { Product: ['price'] } } },
+			'PROFILE_FUNCTION_TABLE_UNKNOWN',
+		],
+		[
+			'a read of an unknown table',
+			{ spendSummary: { reads: { Orders: ['amount'] } } },
+			'PROFILE_FUNCTION_TABLE_UNKNOWN',
+		],
+		[
+			'a read of an unknown field',
+			{ spendSummary: { reads: { Order: ['amount', 'amout'] } } },
+			'PROFILE_FUNCTION_ATTRIBUTE_UNKNOWN',
+		],
+		[
+			'a read of every field as "*"',
+			{ spendSummary: { reads: { Order: '*' } } },
+			'PROFILE_FUNCTIONS_INVALID',
+		],
+		[
+			'a read of no fields',
+			{ spendSummary: { reads: { Order: [] } } },
+			'PROFILE_FUNCTIONS_INVALID',
+		],
+		[
+			'a read of a field that is not a name',
+			{ spendSummary: { reads: { Order: ['amount', 7] } } },
+			'PROFILE_FUNCTIONS_INVALID',
+		],
+		[
+			'a table read twice',
+			{ spendSummary: { reads: { Order: ['amount'], 'data.Order': ['status'] } } },
+			'PROFILE_FUNCTIONS_INVALID',
+		],
+	]);
+	it.each(invalid)('drops a profile with %s', (_, functions, code) => {
+		const { profiles, diagnostics } = normalize({
+			profiles: {
+				broken: { tables: ['Order'], functions },
+				fine: { tables: ['Report'], functions: { summarize: { reads: { Report: ['title'] } } } },
+			},
+		});
+		expect(profiles.map((profile) => profile.name)).toEqual(['fine']);
+		expect(diagnostics).toEqual([
+			expect.objectContaining({ level: 'error', code, profile: 'broken' }),
+		]);
+	});
+
+	it('names the function and field in the diagnostic', () => {
+		const { diagnostics } = normalize({
+			profiles: {
+				'my-orders': {
+					tables: ['Order'],
+					functions: { spendSummary: { reads: { Order: ['amout'] } } },
+				},
+			},
+		});
+		expect(diagnostics).toEqual([
+			{
+				level: 'error',
+				code: 'PROFILE_FUNCTION_ATTRIBUTE_UNKNOWN',
+				profile: 'my-orders',
+				function: 'spendSummary',
+				table: 'Order',
+				attribute: 'amout',
+				message:
+					'profile "my-orders" function "spendSummary" reads "Order.amout", which is not a stored attribute',
+			},
+		]);
+	});
+
+	it('refuses a relationship, which is not a stored attribute', () => {
+		const { profiles, diagnostics } = normalize({
+			profiles: {
+				p: {
+					tables: { Customer: { database: 'coverage' } },
+					functions: { f: { reads: { Customer: ['purchases'] } } },
+				},
+			},
+		});
+		expect(profiles).toEqual([]);
+		expect(diagnostics).toContainEqual(
+			expect.objectContaining({
+				code: 'PROFILE_FUNCTION_ATTRIBUTE_UNKNOWN',
+				attribute: 'purchases',
+			}),
+		);
+	});
+});
+
 describe('loadSyncProfilesFile', () => {
 	/** @type {string} */
 	let directory;

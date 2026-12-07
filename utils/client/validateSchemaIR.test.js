@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
 	coverageTables,
 	coverageTypes,
+	functionProfiles,
 	spikeProfiles,
 	spikeTables,
 } from '../../test/fixtures/clientSchema.js';
 import { buildSchemaIR } from './buildSchemaIR.js';
+import { hashCanonical } from './canonicalHash.js';
 import { assertSchemaIR } from './validateSchemaIR.js';
 
 function validIR() {
@@ -238,5 +240,96 @@ describe('assertSchemaIR', () => {
 	it('rejects values that are not an IR at all', () => {
 		expect(() => assertSchemaIR(null)).toThrow(/expected an object/);
 		expect(() => assertSchemaIR([])).toThrow(/expected an object/);
+	});
+});
+
+describe('assertSchemaIR profile functions', () => {
+	/** @returns {any} an IR whose profiles declare functions; profiles[0] is my-orders */
+	const withFunctions = () =>
+		JSON.parse(
+			JSON.stringify(buildSchemaIR({ tables: spikeTables(), syncProfiles: functionProfiles() })),
+		);
+
+	it('accepts what buildSchemaIR produces, and hashes the functions into the profile', () => {
+		const ir = withFunctions();
+		expect(() => assertSchemaIR(ir)).not.toThrow();
+		expect(ir.profiles[0].functions).toEqual([
+			{ name: 'ping', reads: [] },
+			{
+				name: 'spendSummary',
+				reads: [{ database: 'data', table: 'Order', attributes: ['amount', 'customerId'] }],
+			},
+		]);
+		const plain = buildSchemaIR({ tables: spikeTables(), syncProfiles: spikeProfiles() });
+		expect(ir.profiles[0].hash).not.toBe(plain.profiles[0].hash);
+		// The profile's tables are the same, so the hello-frame hash is too.
+		expect(ir.profiles[0].schemaHash).toBe(plain.profiles[0].schemaHash);
+	});
+
+	it('hashes a profile without functions as it did before functions were declared', () => {
+		const [profile] = buildSchemaIR({
+			tables: spikeTables(),
+			syncProfiles: spikeProfiles(),
+		}).profiles;
+		expect(profile.hash).toBe(
+			hashCanonical({
+				irVersion: 1,
+				profile: {
+					name: profile.name,
+					direction: profile.direction,
+					retentionMs: profile.retentionMs,
+					tables: profile.tables,
+				},
+			}),
+		);
+	});
+
+	/** @type {[string, (ir: any) => void, RegExp][]} */
+	const corruptions = [
+		[
+			'an empty function list',
+			(ir) => (ir.profiles[0].functions = []),
+			/functions: expected a non-empty array/,
+		],
+		[
+			'a function name that is not an identifier',
+			(ir) => (ir.profiles[0].functions[0].name = 'spend-summary'),
+			/functions\[0\]: expected a function named by an identifier/,
+		],
+		[
+			'a function listed twice',
+			(ir) => ir.profiles[0].functions.push(ir.profiles[0].functions[0]),
+			/function "ping" is listed twice/,
+		],
+		[
+			'a read of a table outside the profile',
+			(ir) => (ir.profiles[0].functions[1].reads[0].table = 'Product'),
+			/reads\[0\]: does not reference one of the profile's tables/,
+		],
+		[
+			'a table read twice',
+			(ir) => ir.profiles[0].functions[1].reads.push(ir.profiles[0].functions[1].reads[0]),
+			/reads\[1\]: reads a table twice/,
+		],
+		[
+			'a read of no attributes',
+			(ir) => (ir.profiles[0].functions[1].reads[0].attributes = []),
+			/attributes: expected at least one attribute/,
+		],
+		[
+			'a read of an unknown attribute',
+			(ir) => ir.profiles[0].functions[1].reads[0].attributes.push('ghost'),
+			/attributes: expected distinct attribute names/,
+		],
+		[
+			'functions the profile hash does not cover',
+			(ir) => ir.profiles[0].functions[1].reads[0].attributes.push('status'),
+			/profiles\[0\]\.hash: does not match the profile/,
+		],
+	];
+	it.each(corruptions)('rejects %s', (_, corrupt, message) => {
+		const ir = withFunctions();
+		corrupt(ir);
+		expect(() => assertSchemaIR(ir)).toThrow(message);
 	});
 });

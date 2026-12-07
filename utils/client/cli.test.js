@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { spikeProfiles, spikeTables } from '../../test/fixtures/clientSchema.js';
+import { functionProfiles, spikeProfiles, spikeTables } from '../../test/fixtures/clientSchema.js';
 import {
 	irAt,
 	manifestOf,
@@ -324,6 +324,58 @@ describe('schema-codegen CLI', () => {
 		expect(await run([...check, 'nowhere'])).toBe(2);
 		expect(await run(['schema'])).toBe(2);
 		expect(stderr.join('')).toContain('schema has one subcommand, check\n');
+	});
+
+	it('lists the functions a contract calls in its manifest, and checks them', async () => {
+		const withoutSpendSummary = functionProfiles();
+		delete (/** @type {any} */ (withoutSpendSummary.profiles['my-orders'].functions).spendSummary);
+		for (const [name, syncProfiles] of /** @type {const} */ ([
+			['ir.json', functionProfiles()],
+			['next.json', withoutSpendSummary],
+		])) {
+			fs.writeFileSync(
+				path.join(directory, name),
+				serializeSchemaIR(buildSchemaIR({ tables: spikeTables(), syncProfiles })),
+			);
+		}
+		fs.writeFileSync(
+			path.join(directory, 'harper-contract.yaml'),
+			'app: com.example.shop\nbuild: "1.0"\nselect:\n  Order: [status]\nfunctions: [spendSummary, ping]\n',
+		);
+		const generate = ['generate-client', '--ir', 'ir.json', '--contract', 'harper-contract.yaml'];
+		expect(await run([...generate, '--swift', 'ios'])).toBe(0);
+		const manifest = JSON.parse(
+			fs.readFileSync(path.join(directory, 'ios', 'harper-contract-manifest.json'), 'utf8'),
+		);
+		expect(manifest.functions).toEqual(['ping', 'spendSummary']);
+
+		stdout = [];
+		expect(await run(['contract', 'check', 'ios', '--ir', 'ir.json'])).toBe(0);
+		expect(await run(['contract', 'check', 'ios', '--ir', 'next.json'])).toBe(1);
+		expect(stdout.join('')).toContain(
+			': 1 error\n  error: function spendSummary is not declared by any sync profile in the schema, and this client calls it\n',
+		);
+
+		stdout = [];
+		expect(await run(['schema', 'check', 'ir.json', 'next.json', '--against', 'ios'])).toBe(1);
+		expect(stdout.join('')).toBe(
+			[
+				'breaking: 1 change checked against 1 live contract',
+				'breaking: function spendSummary is no longer declared by any sync profile (sync profile "my-orders" no longer declares it)',
+				'  for builds com.example.shop 1.0 (swift)',
+				`    ${manifest.hash.slice(0, 12)} breaks call: it calls spendSummary`,
+				'',
+			].join('\n'),
+		);
+
+		fs.writeFileSync(
+			path.join(directory, 'harper-contract.yaml'),
+			'select:\n  Order: [status]\nfunctions: [spendSumary]\n',
+		);
+		expect(await run([...generate, '--swift', 'ios'])).toBe(2);
+		expect(stderr.join('')).toContain(
+			'no sync profile declares a function named "spendSumary" (declared: ping, spendSummary)',
+		);
 	});
 
 	it('sends SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION to an HTTP registry', async () => {

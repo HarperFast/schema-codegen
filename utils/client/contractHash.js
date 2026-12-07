@@ -48,6 +48,22 @@ export function hashProfile(profile, tableHashes) {
 	const tables = [...profile.tables].sort(
 		(a, b) => compareText(a.database, b.database) || compareText(a.table, b.table),
 	);
+	// Only profiles that declare functions carry them, so every other profile hashes as it always has.
+	const functions =
+		profile.functions && profile.functions.length > 0
+			? [...profile.functions]
+					.sort((a, b) => compareText(a.name, b.name))
+					.map((entry) => ({
+						name: entry.name,
+						reads: [...entry.reads]
+							.sort((a, b) => compareText(a.database, b.database) || compareText(a.table, b.table))
+							.map((read) => ({
+								database: read.database,
+								table: read.table,
+								attributes: [...read.attributes].sort(compareText),
+							})),
+					}))
+			: undefined;
 	return {
 		hash: hashCanonical({
 			irVersion: IR_VERSION,
@@ -56,6 +72,7 @@ export function hashProfile(profile, tableHashes) {
 				direction: profile.direction,
 				retentionMs: profile.retentionMs,
 				tables,
+				functions,
 			},
 		}),
 		schemaHash: hashCanonical({

@@ -89,6 +89,13 @@
  *
  * @typedef {{ database: string, table: string, scope: IRScope }} IRProfileTable
  *
+ * @typedef {{ database: string, table: string, attributes: string[] }} IRFunctionRead the
+ *   attributes of one of the profile's tables a function reads, sorted by name
+ *
+ * @typedef {Object} IRFunction a function a profile ships, which clients call by name
+ * @property {string} name an identifier
+ * @property {IRFunctionRead[]} reads sorted by database, then table; empty when it reads none
+ *
  * @typedef {Object} IRProfile
  * @property {string} name
  * @property {string} [description]
@@ -98,12 +105,14 @@
  * @property {string} hash the profile definition's hash (its version)
  * @property {string} schemaHash the hash a device sends in its hello frame for this profile
  * @property {IRProfileTable[]} tables
+ * @property {IRFunction[]} [functions] sorted by name; present only when the profile declares any
  *
  * @typedef {Object} IRDiagnostic
  * @property {'error' | 'warning'} level
  * @property {string} code
  * @property {string} message
  * @property {string} [profile]
+ * @property {string} [function]
  * @property {string} [table]
  * @property {string} [attribute]
  *

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { coverageTables, coverageTypes } from '../../test/fixtures/clientSchema.js';
+import {
+	coverageTables,
+	coverageTypes,
+	functionProfiles,
+} from '../../test/fixtures/clientSchema.js';
 import {
 	irAt,
 	manifestOf,
@@ -258,5 +262,50 @@ describe('checkContractManifest', () => {
 				{ date: BEFORE_SUNSET },
 			).warnings,
 		).toEqual([]);
+	});
+
+	it('fails a manifest that calls a function no sync profile declares any more', () => {
+		const contract = {
+			...OLDER,
+			select: { Product: ['name', 'price'], Order: ['status'] },
+			functions: ['priceBand', 'spendSummary'],
+		};
+		const declared = irAt('active', undefined, functionProfiles());
+		const manifest = manifestOf(declared, contract);
+		expect(manifest.functions).toEqual(['priceBand', 'spendSummary']);
+		expect(checkContractManifest(manifest, declared, { date: BEFORE_SUNSET }).errors).toEqual([]);
+
+		const profiles = functionProfiles();
+		delete (/** @type {any} */ (profiles.profiles['my-orders'].functions).spendSummary);
+		const result = checkContractManifest(manifest, irAt('active', undefined, profiles), {
+			date: BEFORE_SUNSET,
+		});
+		expect(result.ok).toBe(false);
+		expect(result.errors).toEqual([
+			{
+				level: 'error',
+				code: 'FUNCTION_MISSING',
+				function: 'spendSummary',
+				message:
+					'function spendSummary is not declared by any sync profile in the schema, and this client calls it',
+			},
+		]);
+		expect(
+			checkContractManifest(manifest, irAt('active'), { date: BEFORE_SUNSET }).errors.map(
+				(error) => [error.code, error.function],
+			),
+		).toEqual([
+			['FUNCTION_MISSING', 'priceBand'],
+			['FUNCTION_MISSING', 'spendSummary'],
+		]);
+	});
+
+	it('fails a manifest whose function list was edited after generation', () => {
+		const ir = irAt('active', undefined, functionProfiles());
+		const manifest = manifestOf(ir, { ...OLDER, functions: ['priceBand'] });
+		const edited = { ...manifest, functions: [] };
+		expect(
+			checkContractManifest(edited, ir, { date: BEFORE_SUNSET }).errors.map((error) => error.code),
+		).toEqual(['MANIFEST_HASH_MISMATCH']);
 	});
 });

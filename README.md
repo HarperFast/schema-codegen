@@ -201,10 +201,12 @@ and needs Android API 26 (or core library desugaring) for `java.time`. `Package.
 ### Client contracts
 
 Every generated package carries a contract manifest, `harper-contract-manifest.json`, at its root: the app
-id, platform, build, generator and schema hash, and, per table, the fields the client reads, the
-fields it can filter and sort on (indexed), and the fields it can write, each read field with its IR
-type. Its `hash` is exposed as `HarperSchema.manifestHash` (Swift) and `HarperSchema.MANIFEST_HASH`
-(Kotlin), so the app can tell the server exactly which fields it depends on.
+id, platform, build, schema hash and the version of schema-codegen that wrote it (`generator`); per
+table, the fields the client reads, the fields it can filter and sort on (indexed), and the fields it
+can write, each read field with its IR type; and the [sync profile functions](#sync-profiles) the
+client calls (`functions`, sorted). Its `hash` is exposed as `HarperSchema.manifestHash` (Swift) and
+`HarperSchema.MANIFEST_HASH` (Kotlin), so the app can tell the server exactly which fields and
+functions it depends on.
 
 Without a contract file the client depends on every field of every generated table, resolved into
 an explicit list when it is generated: a field the server adds later is not part of a build already
@@ -217,6 +219,7 @@ select:
   Product: [title, price] # only these fields
   Order: '*' # every field the table has when the client is generated
   analytics.Event: [kind] # database.Table outside the default database, or when a name is ambiguous
+functions: [spendSummary] # optional: the sync profile functions the client calls
 ```
 
 Tables not listed are not generated; leave `select` out to select everything (an empty `select`
@@ -235,13 +238,20 @@ A sync profile covering a table the contract does not select is left out, with a
 an unknown table or field, a relationship, or a field that embeds a table the contract does not
 select is an error, and nothing is regenerated.
 
+`functions` lists the functions the client calls; leave it out, or write `[]`, when it calls none.
+Each must be declared by a sync profile the client keeps. Calling a function no profile declares,
+or one whose profile the contract leaves out, is an error. The manifest lists the functions but not
+what they read: the server owns their reads, which can change without changing the build.
+
 The manifest hash is the SHA-256 of the canonical JSON (keys sorted) of the manifest's
-`{ manifestVersion, irVersion, tables, types }`. It stays the same across regenerations while
-nothing the client selected changes, and does not depend on the app, platform or build, so builds
-that depend on the same fields share it. A field the server adds to a table listed field by field,
-or to a table the contract does not select, leaves it unchanged. Tables selected with `'*'` and
-nested types are selected whole, so a field added to one of them is part of the next generation
-and changes the hash.
+`{ manifestVersion, irVersion, tables, types, functions }`, with `functions` left out when the
+client calls none, so a manifest without functions hashes as it did before functions were listed.
+It stays the same across regenerations while nothing the client selected or calls changes, and does
+not depend on the app, platform, build or generator, so builds that depend on the same fields and
+call the same functions share it. A build that calls a different set of functions gets its own
+hash. A field the server adds to a table listed field by field, or to a table the contract does not
+select, leaves it unchanged. Tables selected with `'*'` and nested types are selected whole, so a
+field added to one of them is part of the next generation and changes the hash.
 
 ### Deprecated fields
 
@@ -278,6 +288,31 @@ Profiles fail closed: a profile with any error — an unknown table or attribute
 invalid value — is left out entirely and reported, so a typo can never widen a scope to every row.
 Scoping by an attribute without `@indexed` works but logs a warning.
 
+A profile can also declare the functions it ships to clients, with the fields each one reads. Only
+the declaration lives in `sync.yaml`; the function's source does not:
+
+```yaml
+profiles:
+  my-orders:
+    retention: 30d
+    scope:
+      customerId: $token.sub
+    tables: [Order]
+    functions:
+      spendSummary:
+        reads:
+          Order: [customerId, amount] # a table the profile syncs: its fields the function reads
+      ping:
+        reads: {} # a function that reads nothing still declares it
+```
+
+A function is named by an identifier and reads only the profile's own tables, by name or as
+`database.Table`, and only their stored attributes, listed by name. Every function must declare
+`reads`. Function declarations fail closed like the rest of a profile: an unknown key, a table the
+profile does not sync, an unknown field, a relationship, `'*'`, an empty field list or a function
+without `reads` leaves the whole profile out, with an error naming the function. Clients name the
+functions they call in their [contract](#client-contracts).
+
 ### Schema hashes and compatibility
 
 The IR records a SHA-256 hash of each table's wire and storage contract, of the whole schema, and of
@@ -308,6 +343,9 @@ It fails (exit 1) when a manifest selects:
 - a field past its `sunset` date, or whose `sunset` is not a `YYYY-MM-DD` day. Dates are UTC
   days: a field fails the day after its sunset. Use `--date YYYY-MM-DD` to judge sunsets against
   another day, such as a planned release date.
+
+It also fails when a manifest calls a function that no sync profile in the schema declares any
+more (`FUNCTION_MISSING`).
 
 A deprecated field whose sunset has not passed is a warning that gives the reason and the sunset
 date, and so is a field required on insert that a client can write the table without, since its
@@ -380,6 +418,11 @@ Each change `diff` reports is judged against what each live contract selects:
 - **breaking**: a live contract selects what the change removes or breaks. Removing a selected
   field is breaking even when the field is optional, because the clients that select it lose its
   data. A breaking change lists the devices (from a registry) and the builds it breaks.
+
+A function that a sync profile declares in the current schema and none declares in the proposed
+one is a `functionRemoved` change, which names the `function` instead of a table. It breaks
+(`breaks call`) the live contracts that call it, and is safe otherwise. This includes a profile
+that is left out for an error, such as a function that reads a removed field.
 
 A nested type is selected whole, so a change inside one is judged by whether a contract reaches
 that type from the changed table. A new required field, or a field that becomes required, breaks

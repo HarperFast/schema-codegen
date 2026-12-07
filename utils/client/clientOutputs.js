@@ -54,7 +54,12 @@ export function serializeSchemaIR(ir) {
  */
 export function renderClientOutputs(ir, options, client = applyClientContract(ir, undefined)) {
 	const base = options.baseDirectory ?? '';
-	const contract = { app: client.app, build: client.build, schemaHash: client.schemaHash };
+	const contract = {
+		app: client.app,
+		build: client.build,
+		schemaHash: client.schemaHash,
+		functions: client.functions,
+	};
 	/** @type {ClientOutput[]} */
 	const outputs = [];
 	if (options.swift) {

@@ -1,4 +1,4 @@
-/** @import { IRDiagnostic, IRProfile, IRProfileTable, IRScope, IRScopeCondition, IRTable } from './irTypes.js' */
+/** @import { IRDiagnostic, IRFunction, IRFunctionRead, IRProfile, IRProfileTable, IRScope, IRScopeCondition, IRTable } from './irTypes.js' */
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -10,8 +10,12 @@ const PROFILE_KEYS = new Set([
 	'database',
 	'scope',
 	'tables',
+	'functions',
 ]);
 const TABLE_KEYS = new Set(['database', 'scope']);
+const FUNCTION_KEYS = new Set(['reads']);
+/** A function's name: an identifier, so every client can call it as written. */
+export const FUNCTION_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const DURATION_UNITS = /** @type {Record<string, number>} */ ({
 	ms: 1,
 	s: 1000,
@@ -96,7 +100,7 @@ export function normalizeSyncProfiles(document, tables, diagnostics) {
 		/**
 		 * @param {string} code
 		 * @param {string} message
-		 * @param {{ table?: string, attribute?: string }} [where]
+		 * @param {{ function?: string, table?: string, attribute?: string }} [where]
 		 */
 		const report = (code, message, where = {}) =>
 			diagnostics.push({ level: 'error', code, profile: name, ...where, message });
@@ -116,7 +120,7 @@ export function normalizeSyncProfiles(document, tables, diagnostics) {
  * @param {string} name
  * @param {unknown} definition
  * @param {Map<string, IRTable>} tablesByKey
- * @param {(code: string, message: string, where?: { table?: string, attribute?: string }) => void} report
+ * @param {(code: string, message: string, where?: { function?: string, table?: string, attribute?: string }) => void} report
  * @param {IRDiagnostic[]} diagnostics
  * @returns {Omit<IRProfile, 'hash' | 'schemaHash'> | null} null when any part of the profile is invalid
  */
@@ -250,6 +254,13 @@ function normalizeProfile(name, definition, tablesByKey, report, diagnostics) {
 	profileTables.sort(
 		(a, b) => compareText(a.database, b.database) || compareText(a.table, b.table),
 	);
+	const functions = normalizeFunctions(
+		name,
+		definition.functions,
+		profileTables,
+		tablesByKey,
+		fail,
+	);
 	if (failed) return null;
 
 	return {
@@ -259,7 +270,129 @@ function normalizeProfile(name, definition, tablesByKey, report, diagnostics) {
 		retention,
 		retentionMs,
 		tables: profileTables,
+		...(functions.length > 0 ? { functions } : {}),
 	};
+}
+
+/**
+ * Normalizes a profile's `functions`: per function, the attributes of the profile's own tables it
+ * reads. The function's source is not part of it; the server ships that. A function reads only the
+ * tables its profile covers, and it must declare its reads (`reads: {}` when it reads none), so a
+ * forgotten declaration is an error rather than a function the server sends no data for.
+ * @param {string} profileName
+ * @param {unknown} definition the profile's `functions`
+ * @param {IRProfileTable[]} profileTables the profile's resolved tables
+ * @param {Map<string, IRTable>} tablesByKey
+ * @param {(code: string, message: string, where?: { function?: string, table?: string, attribute?: string }) => void} fail
+ * @returns {IRFunction[]} sorted by name
+ */
+function normalizeFunctions(profileName, definition, profileTables, tablesByKey, fail) {
+	if (definition === undefined || definition === null) return [];
+	if (!isPlainObject(definition)) {
+		fail(
+			'PROFILE_FUNCTIONS_INVALID',
+			`profile "${profileName}" functions must map each function name to its reads`,
+		);
+		return [];
+	}
+	/** @type {IRFunction[]} */
+	const functions = [];
+	for (const functionName of Object.keys(definition).sort(compareText)) {
+		const at = { function: functionName };
+		const label = `profile "${profileName}" function "${functionName}"`;
+		if (!FUNCTION_NAME.test(functionName)) {
+			fail(
+				'PROFILE_FUNCTION_NAME_INVALID',
+				`profile "${profileName}" declares a function named "${functionName}", which is not an identifier`,
+				at,
+			);
+			continue;
+		}
+		const entry = definition[functionName];
+		if (!isPlainObject(entry) || !isPlainObject(entry.reads)) {
+			fail(
+				'PROFILE_FUNCTIONS_INVALID',
+				`${label} must declare its reads as a map of table to fields (reads: {} when it reads none)`,
+				at,
+			);
+			if (!isPlainObject(entry)) continue;
+		}
+		for (const key of Object.keys(entry)) {
+			if (!FUNCTION_KEYS.has(key))
+				fail('PROFILE_UNKNOWN_KEY', `${label} has an unknown key "${key}"`, at);
+		}
+		if (!isPlainObject(entry.reads)) continue;
+		/** @type {IRFunctionRead[]} */
+		const reads = [];
+		const seen = new Set();
+		for (const [tableKey, fields] of Object.entries(entry.reads)) {
+			const where = { ...at, table: tableKey };
+			const resolved = resolveProfileTable(profileTables, tableKey);
+			if (!resolved) {
+				fail(
+					'PROFILE_FUNCTION_TABLE_UNKNOWN',
+					`${label} reads "${tableKey}", which the profile does not sync`,
+					where,
+				);
+				continue;
+			}
+			const id = `${resolved.database}\u0000${resolved.table}`;
+			if (seen.has(id)) {
+				fail(
+					'PROFILE_FUNCTIONS_INVALID',
+					`${label} reads ${resolved.database}.${resolved.table} more than once`,
+					where,
+				);
+				continue;
+			}
+			seen.add(id);
+			if (
+				!Array.isArray(fields) ||
+				fields.length === 0 ||
+				!fields.every((field) => typeof field === 'string' && field !== '')
+			) {
+				fail(
+					'PROFILE_FUNCTIONS_INVALID',
+					`${label} must list the fields it reads from "${tableKey}"`,
+					where,
+				);
+				continue;
+			}
+			const table = /** @type {IRTable} */ (tablesByKey.get(id));
+			const stored = new Set(table.attributes.map((attribute) => attribute.name));
+			const unknown = fields.filter((field) => !stored.has(field));
+			for (const field of unknown) {
+				fail(
+					'PROFILE_FUNCTION_ATTRIBUTE_UNKNOWN',
+					`${label} reads "${tableKey}.${field}", which is not a stored attribute`,
+					{ ...where, attribute: field },
+				);
+			}
+			if (unknown.length > 0) continue;
+			reads.push({
+				database: resolved.database,
+				table: resolved.table,
+				attributes: [...new Set(fields)].sort(compareText),
+			});
+		}
+		reads.sort((a, b) => compareText(a.database, b.database) || compareText(a.table, b.table));
+		functions.push({ name: functionName, reads });
+	}
+	return functions;
+}
+
+/**
+ * Resolves a table a function reads against the profile's own tables, by name or as
+ * `database.Table`. A profile lists a table name at most once, so a name alone is never ambiguous.
+ * @param {IRProfileTable[]} profileTables
+ * @param {string} key
+ * @returns {IRProfileTable | undefined}
+ */
+function resolveProfileTable(profileTables, key) {
+	return (
+		profileTables.find((entry) => entry.table === key) ??
+		profileTables.find((entry) => `${entry.database}.${entry.table}` === key)
+	);
 }
 
 /**

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { coverageTables, coverageTypes } from '../../test/fixtures/clientSchema.js';
+import {
+	coverageTables,
+	coverageTypes,
+	functionProfiles,
+} from '../../test/fixtures/clientSchema.js';
 import {
 	irAt,
 	manifestOf,
@@ -719,6 +723,111 @@ describe('checkSchemaAgainstContracts', () => {
 			status: 'breaking',
 			liveDevices: 2,
 			contracts: [expect.objectContaining({ hash: requiredBuild.hash, breaks: ['read'] })],
+		});
+	});
+});
+
+describe('checkSchemaAgainstContracts function removals', () => {
+	const contract = {
+		app: 'com.example.shop',
+		build: '3.0',
+		select: { Product: ['name', 'price'], Order: ['status'] },
+		functions: ['spendSummary'],
+	};
+	const from = irAt('active', undefined, functionProfiles());
+	const calls = manifestOf(from, contract);
+	const plain = manifestOf(from, { ...contract, build: '3.1', functions: [] });
+
+	/** @param {(profiles: Record<string, any>) => void} change */
+	const profilesWith = (change) => {
+		const document = functionProfiles();
+		change(document.profiles);
+		return document;
+	};
+	const withoutSpendSummary = profilesWith(
+		(profiles) => delete profiles['my-orders'].functions.spendSummary,
+	);
+
+	it('breaks the contracts that call a function no profile declares any more', () => {
+		const to = irAt('active', undefined, withoutSpendSummary);
+		const report = checkSchemaAgainstContracts(from, to, live([calls, plain]));
+		expect(report.status).toBe('breaking');
+		expect(report.changes).toEqual([
+			{
+				kind: 'functionRemoved',
+				function: 'spendSummary',
+				profiles: ['my-orders'],
+				breaks: ['call'],
+				message:
+					'function spendSummary is no longer declared by any sync profile (sync profile "my-orders" no longer declares it)',
+				status: 'breaking',
+				contracts: [
+					expect.objectContaining({
+						hash: calls.hash,
+						status: 'breaking',
+						breaks: ['call'],
+						reason: 'it calls spendSummary',
+						liveDevices: 1,
+					}),
+				],
+				liveDevices: 1,
+				builds: [expect.objectContaining({ app: 'com.example.shop', build: '3.0' })],
+			},
+		]);
+	});
+
+	it('reports the removal as safe when no live contract calls the function', () => {
+		const to = irAt('active', undefined, withoutSpendSummary);
+		const report = checkSchemaAgainstContracts(from, to, live([plain]));
+		expect(report.status).toBe('safe');
+		expect(report.changes).toEqual([
+			expect.objectContaining({ kind: 'functionRemoved', status: 'safe', contracts: [] }),
+		]);
+		// A function that moves to another profile is still declared.
+		const moved = profilesWith((profiles) => {
+			profiles.storefront.functions.spendSummary = { reads: { Product: ['price'] } };
+			delete profiles['my-orders'].functions.spendSummary;
+		});
+		expect(
+			checkSchemaAgainstContracts(from, irAt('active', undefined, moved), live([calls])).changes,
+		).toEqual([]);
+	});
+
+	it('says why: a removed profile, or one left out because its reads name a removed field', () => {
+		const removed = profilesWith((profiles) => delete profiles['my-orders']);
+		const gone = checkSchemaAgainstContracts(
+			from,
+			irAt('active', undefined, removed),
+			live([calls]),
+		);
+		expect(gone.changes.map((change) => [change.message, change.status])).toEqual([
+			[
+				'function ping is no longer declared by any sync profile (sync profile "my-orders" was removed)',
+				'safe',
+			],
+			[
+				'function spendSummary is no longer declared by any sync profile (sync profile "my-orders" was removed)',
+				'breaking',
+			],
+		]);
+		const withoutAmount = irAt(
+			'active',
+			(tables) => {
+				const order = tables.find((/** @type {any} */ table) => table.tableName === 'Order');
+				order.attributes = order.attributes.filter(
+					(/** @type {any} */ attribute) => attribute.name !== 'amount',
+				);
+			},
+			functionProfiles(),
+		);
+		const report = checkSchemaAgainstContracts(from, withoutAmount, live([calls]));
+		expect(changeOf(report, 'attributeRemoved', 'amount').status).toBe('safe');
+		expect(
+			report.changes.find((change) => 'function' in change && change.function === 'spendSummary'),
+		).toMatchObject({
+			status: 'breaking',
+			message:
+				'function spendSummary is no longer declared by any sync profile (sync profile "my-orders" has errors and is left out)',
 		});
 	});
 });

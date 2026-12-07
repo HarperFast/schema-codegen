@@ -261,6 +261,28 @@ export function spikeProfiles() {
 	};
 }
 
+/** `spikeProfiles` with functions: `my-orders` ships `spendSummary` and `ping`, `storefront` ships `priceBand`. */
+export function functionProfiles() {
+	return {
+		profiles: {
+			storefront: {
+				retention: '14d',
+				tables: ['Product'],
+				functions: { priceBand: { reads: { Product: ['price'] } } },
+			},
+			'my-orders': {
+				retention: '30d',
+				scope: { customerId: '$user.username' },
+				tables: ['Order'],
+				functions: {
+					spendSummary: { reads: { Order: ['customerId', 'amount'] } },
+					ping: { reads: {} },
+				},
+			},
+		},
+	};
+}
+
 /**
  * A table whose attributes carry `@deprecated` the way Harper keeps it on `Table.attributes`
  * (`attribute.deprecated = { reason, sunset }`), plus the looser forms codegen accepts.

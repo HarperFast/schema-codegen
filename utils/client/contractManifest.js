@@ -1,11 +1,15 @@
 /** @import { IRType, SchemaIR } from './irTypes.js' */
 import { hashCanonical } from './canonicalHash.js';
 import { GENERATOR } from './generator.js';
-import { compareText } from './syncProfiles.js';
+import { compareText, FUNCTION_NAME } from './syncProfiles.js';
 
 /**
- * The manifest format version. Bump it whenever what a manifest lists, or how its hash is
- * computed, changes: it is part of the hash.
+ * The manifest format version. It is part of the hash, so bump it whenever a change would let one
+ * hash stand for two different contracts: a change to what a member means, or to how a manifest
+ * that an earlier version wrote is hashed. A new member that enters the hash only when present
+ * needs no bump. Every earlier manifest keeps its hash, and a manifest that carries the member
+ * cannot match one that predates it. A reader that predates the member fails closed on it: the
+ * hash it recomputes without the member does not match. `functions` was added this way.
  */
 export const MANIFEST_VERSION = 1;
 
@@ -45,21 +49,29 @@ export const MANIFEST_FILE = 'harper-contract-manifest.json';
  * @property {string} schemaHash the full schema's hash
  * @property {ManifestTable[]} tables sorted by database, then name
  * @property {ManifestType[]} types the nested types the fields reach, by name
+ * @property {string[]} [functions] the sync profile functions the client calls, sorted; absent
+ *   from manifests written before it was added, which hash as if it were empty
  */
 
 /**
  * The contract manifest of a client generated from `ir`: per table, the fields the client reads,
- * filters and sorts on, and writes, with their IR types. Everything is sorted, so equal selections
- * produce identical manifests.
+ * filters and sorts on, and writes, with their IR types, and the sync profile functions it calls.
+ * A function's reads are left out: the server owns them. Everything is sorted, so equal
+ * selections produce identical manifests.
  * @param {SchemaIR} ir the IR the client is generated from (narrowed by its contract)
  * @param {Object} options
  * @param {'swift' | 'kotlin'} options.platform
  * @param {string | null} [options.app]
  * @param {string | null} [options.build]
  * @param {string} [options.schemaHash] the full schema's hash; defaults to the IR's
+ * @param {string[]} [options.functions] the functions the client calls, checked by
+ *   `applyClientContract`
  * @returns {ContractManifest}
  */
-export function buildContractManifest(ir, { platform, app = null, build = null, schemaHash }) {
+export function buildContractManifest(
+	ir,
+	{ platform, app = null, build = null, schemaHash, functions = [] },
+) {
 	const tables = [...ir.tables]
 		.sort((a, b) => compareText(a.database, b.database) || compareText(a.name, b.name))
 		.map((table) => {
@@ -93,7 +105,14 @@ export function buildContractManifest(ir, { platform, app = null, build = null, 
 			optional: attribute.nullable,
 		})),
 	}));
-	const contract = { manifestVersion: MANIFEST_VERSION, irVersion: ir.irVersion, tables, types };
+	const called = [...new Set(functions)].sort(compareText);
+	const contract = {
+		manifestVersion: MANIFEST_VERSION,
+		irVersion: ir.irVersion,
+		tables,
+		types,
+		functions: called,
+	};
 	return {
 		manifestVersion: MANIFEST_VERSION,
 		hash: hashContractManifest(contract),
@@ -106,19 +125,28 @@ export function buildContractManifest(ir, { platform, app = null, build = null, 
 		schemaHash: schemaHash ?? ir.schemaHash,
 		tables,
 		types,
+		functions: called,
 	};
 }
 
 /**
  * The manifest hash: SHA-256 of the canonical JSON of `{ manifestVersion, irVersion, tables,
- * types }`. The app, platform, build, generator and full schema hash identify who published the
- * manifest and are left out, so builds that depend on the same fields share a hash, and a field the
- * client does not select never changes it.
- * @param {Pick<ContractManifest, 'manifestVersion' | 'irVersion' | 'tables' | 'types'>} manifest
+ * types, functions }`, with `functions` left out when it is empty or absent, so a manifest that
+ * calls no functions hashes as manifests did before functions were listed. The app, platform,
+ * build, generator and full schema hash identify who published the manifest and are left out, so
+ * builds that depend on the same fields and functions share a hash, and a field the client does not
+ * select never changes it.
+ * @param {Pick<ContractManifest, 'manifestVersion' | 'irVersion' | 'tables' | 'types' | 'functions'>} manifest
  * @returns {string}
  */
-export function hashContractManifest({ manifestVersion, irVersion, tables, types }) {
-	return hashCanonical({ manifestVersion, irVersion, tables, types });
+export function hashContractManifest({ manifestVersion, irVersion, tables, types, functions }) {
+	return hashCanonical({
+		manifestVersion,
+		irVersion,
+		tables,
+		types,
+		functions: functions && functions.length > 0 ? functions : undefined,
+	});
 }
 
 /**
@@ -172,6 +200,17 @@ export function assertContractManifest(value, where) {
 	}
 	if (!Array.isArray(manifest.tables)) fail('$.tables', 'expected an array');
 	if (!Array.isArray(manifest.types)) fail('$.types', 'expected an array');
+	if (manifest.functions !== undefined) {
+		if (
+			!Array.isArray(manifest.functions) ||
+			!manifest.functions.every(
+				(/** @type {unknown} */ name) => typeof name === 'string' && FUNCTION_NAME.test(name),
+			)
+		)
+			fail('$.functions', 'expected an array of function names');
+		if (new Set(manifest.functions).size !== manifest.functions.length)
+			fail('$.functions', 'lists a function twice');
+	}
 	/**
 	 * @param {unknown} fields
 	 * @param {string} path

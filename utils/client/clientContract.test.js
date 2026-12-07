@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	coverageTables,
 	coverageTypes,
+	functionProfiles,
 	spikeProfiles,
 	spikeTables,
 } from '../../test/fixtures/clientSchema.js';
@@ -34,11 +35,17 @@ function table(ir, name) {
 
 describe('parseClientContract', () => {
 	it('defaults to no app, no build and every field', () => {
-		expect(parseClientContract(undefined)).toEqual({ app: null, build: null, select: null });
+		expect(parseClientContract(undefined)).toEqual({
+			app: null,
+			build: null,
+			select: null,
+			functions: [],
+		});
 		expect(parseClientContract({ app: 'com.example.shop', build: '1.10' })).toEqual({
 			app: 'com.example.shop',
 			build: '1.10',
 			select: null,
+			functions: [],
 		});
 	});
 
@@ -385,6 +392,77 @@ describe('applyClientContract', () => {
 		});
 		expect(narrowed.schemaHash).toBe(ir.schemaHash);
 		expect(narrowed.profiles).toEqual(ir.profiles);
+	});
+});
+
+describe('client contract functions', () => {
+	const withFunctions = () =>
+		buildSchemaIR({ tables: spikeTables(), syncProfiles: functionProfiles() });
+
+	it('parses the functions a client calls into a sorted list, [] when it calls none', () => {
+		expect(
+			parseClientContract({ functions: ['spendSummary', 'ping', 'spendSummary'] }).functions,
+		).toEqual(['ping', 'spendSummary']);
+		expect(parseClientContract({ functions: [] }).functions).toEqual([]);
+		expect(parseClientContract({ app: 'shop' }).functions).toEqual([]);
+	});
+
+	it('refuses functions that are not a list of function names', () => {
+		for (const functions of ['spendSummary', null, { spendSummary: true }, [1]]) {
+			expect(() => parseClientContract({ functions })).toThrow(
+				/functions must be a list of function names/,
+			);
+		}
+		expect(() => parseClientContract({ functions: ['spend-summary', 'ping'] })).toThrow(
+			/functions: "spend-summary" is not a function name/,
+		);
+		expect(() => parseClientContract({ function: ['ping'] })).toThrow(/unknown key "function"/);
+	});
+
+	it('checks each function against the profiles the client keeps', () => {
+		const ir = withFunctions();
+		const all = applyClientContract(ir, { functions: ['spendSummary', 'priceBand'] });
+		expect(all.functions).toEqual(['priceBand', 'spendSummary']);
+		expect(all.ir).toBe(ir);
+		const narrowed = applyClientContract(ir, {
+			select: { Order: ['status'] },
+			functions: ['spendSummary'],
+		});
+		expect(narrowed.functions).toEqual(['spendSummary']);
+		// spendSummary reads Order.amount and customerId, which the client omits: the server owns
+		// the reads, so the narrowed IR keeps them and stays valid.
+		assertSchemaIR(narrowed.ir);
+		expect(narrowed.ir.profiles.map((profile) => profile.name)).toEqual(['my-orders']);
+		expect(narrowed.ir.profiles[0].functions).toEqual(ir.profiles[0].functions);
+	});
+
+	it('refuses a function no profile declares, naming the ones that are', () => {
+		expect(() => applyClientContract(withFunctions(), { functions: ['spendSumary'] })).toThrow(
+			'no sync profile declares a function named "spendSumary" (declared: ping, priceBand, spendSummary)',
+		);
+		expect(() => applyClientContract(spike(), { functions: ['spendSummary'] })).toThrow(
+			'no sync profile declares a function named "spendSummary" (no profile the client keeps declares functions)',
+		);
+	});
+
+	it('refuses a function whose profile the selection leaves out', () => {
+		expect(() =>
+			applyClientContract(withFunctions(), {
+				select: { Order: '*' },
+				functions: ['priceBand', 'spendSummary'],
+			}),
+		).toThrow(
+			'functions: "priceBand" is declared by sync profile "storefront", which the client leaves out because it covers a table the contract does not select',
+		);
+	});
+
+	it('refuses a function whose profile has errors, and says so', () => {
+		const document = functionProfiles();
+		document.profiles['my-orders'].functions.spendSummary.reads.Order.push('amout');
+		const ir = buildSchemaIR({ tables: spikeTables(), syncProfiles: document });
+		expect(() => applyClientContract(ir, { functions: ['spendSummary'] })).toThrow(
+			'(declared: priceBand; sync profile "my-orders" has errors and is left out)',
+		);
 	});
 });
 

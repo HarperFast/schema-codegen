@@ -305,12 +305,13 @@ It fails (exit 1) when a manifest selects:
 - a table or field the schema no longer has, or a field whose type changed;
 - a field the client requires that the schema may now leave out, or a field it can write that is
   no longer writable;
-- a field whose `sunset` date has arrived (UTC). Use `--date YYYY-MM-DD` to judge sunsets against
+- a field past its `sunset` date, or whose `sunset` is not a `YYYY-MM-DD` day. Dates are UTC
+  days: a field fails the day after its sunset. Use `--date YYYY-MM-DD` to judge sunsets against
   another day, such as a planned release date.
 
-A deprecated field whose sunset is still ahead is a warning that gives the reason and the sunset
+A deprecated field whose sunset has not passed is a warning that gives the reason and the sunset
 date, and so is a field required on insert that a client can write the table without, since its
-inserts are rejected. A manifest whose hash does not match its contents also fails, because it was edited after
+inserts are rejected, and a field the client filters on that is no longer indexed. A manifest whose hash does not match its contents also fails, because it was edited after
 generation. `--json` prints every finding with a stable `code`.
 
 **`schema check`** classifies a schema change against the contracts still in use: it takes the
@@ -323,8 +324,9 @@ npx @harperfast/schema-codegen schema check previous-schema.json client/harper-s
 `--against` takes:
 
 - a directory: every contract manifest under it (each `harper-contract-manifest.json`, and any
-  other `.json` file that parses as one) counts as live. Manifests with the same contents share a
-  contract;
+  other `.json` file that is one) counts as live. Every `.json` file under it must parse, so a
+  corrupt manifest fails the check rather than dropping a build. Manifests with the same contents
+  share a contract;
 - a JSON file, or a `file:` or `http(s):` URL, holding a registry of contracts in this read format:
 
   ```jsonc
@@ -371,7 +373,9 @@ Each change `diff` reports is judged against what each live contract selects:
 - **safe with a shim**: a selected field was renamed or retyped, and the old field stays as
   `@deprecated @computed(from: "...")` over its replacement, so clients that read it keep working.
   A computed attribute rejects writes, so the shim is breaking for a contract that can write the
-  field;
+  field. A computed field counts as possibly missing unless its expression only names another
+  required field (`title`, `this.title` or `this['title']`), so a required field stays required
+  through a shim over a required replacement, but not through one like `title ?? ''`;
 - **breaking**: a live contract selects what the change removes or breaks. Removing a selected
   field is breaking even when the field is optional, because the clients that select it lose its
   data. A breaking change lists the devices (from a registry) and the builds it breaks.
@@ -389,7 +393,9 @@ breaking: data.Product.name removed
 safe: data.Product.title added
 ```
 
-The command exits with 1 when any change is breaking; `--json` prints the full report. To remove a
+Dropping the index on a field a live contract filters on is safe for decoding, but is reported as
+a warning naming the builds that filter on it. The command exits with 1 when any change is
+breaking; `--json` prints the full report, warnings included. To remove a
 field, deprecate it with a `sunset` date, keep it as a shim if it is being replaced, and remove it
 once `schema check` reports the removal as safe: no live contract selects it any more.
 

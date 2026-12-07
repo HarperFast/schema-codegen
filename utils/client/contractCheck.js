@@ -1,11 +1,13 @@
-/** @import { IRDeprecation, IRType, SchemaIR } from './irTypes.js' */
+/** @import { IRAttribute, IRDeprecation, IRTable, IRType, SchemaIR } from './irTypes.js' */
 /** @import { ContractManifest, ManifestField } from './contractManifest.js' */
 import { deprecationText } from '../deprecation.js';
 import { canonicalJSON } from './canonicalHash.js';
 import { hashContractManifest } from './contractManifest.js';
 import { assertSchemaIR } from './validateSchemaIR.js';
 
-const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const DIRECT_REFERENCE =
+	/^\s*(?:this\s*\.\s*)?([A-Za-z_$][\w$]*)\s*$|^\s*this\s*\[\s*(['"])((?:(?!\2)[^\\])*)\2\s*\]\s*$/;
 
 /**
  * @typedef {Object} ContractFinding
@@ -27,8 +29,9 @@ const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 /**
  * Checks a client's contract manifest against a schema IR: whether the schema still serves every
  * table and field the client selects, with the type and optionality the client was generated
- * with, and still accepts the writes the client can send. A selected field whose sunset date has
- * arrived is an error; a deprecated one is a warning that carries the reason and sunset date.
+ * with, and still accepts the writes the client can send. A selected field past its sunset date,
+ * or whose sunset is not `YYYY-MM-DD`, is an error; a deprecated one is a warning that carries the
+ * reason and sunset date.
  * @param {ContractManifest} manifest a manifest that passed `assertContractManifest`
  * @param {SchemaIR} ir the schema the client will meet
  * @param {{ date?: string }} [options] the day, `YYYY-MM-DD`, to judge sunset dates against;
@@ -82,12 +85,19 @@ function checkValidated(manifest, ir, date) {
 	 */
 	const checkDeprecation = (where, name, deprecated) => {
 		if (!deprecated) return;
-		const sunset = deprecated.sunset === null ? null : sunsetDay(deprecated.sunset);
-		if (sunset !== null && sunset <= date) {
-			const reason = deprecated.reason ? `: ${deprecated.reason}` : '';
-			report('error', 'SUNSET_REACHED', {
+		const { sunset } = deprecated;
+		if (sunset !== null && !isISODate(sunset)) {
+			report('error', 'SUNSET_INVALID', {
 				...where,
-				message: `${name} reached its sunset date ${sunset} and may be removed${reason}`,
+				message: `${name} has the sunset date ${JSON.stringify(sunset)}, which is not YYYY-MM-DD, so it cannot be enforced`,
+			});
+			return;
+		}
+		if (sunset !== null && sunset < date) {
+			const reason = deprecated.reason ? `: ${deprecated.reason}` : '';
+			report('error', 'SUNSET_PASSED', {
+				...where,
+				message: `${name} passed its sunset date ${sunset} and may be removed${reason}`,
 			});
 			return;
 		}
@@ -128,7 +138,9 @@ function checkValidated(manifest, ir, date) {
 				report('error', 'FIELD_MISSING', { ...where, message: `${name} is not in the schema` });
 				continue;
 			}
-			compareField(field, attribute.type, Boolean(optional.get(field.name)), name, where, report);
+			const mayBeMissing =
+				Boolean(optional.get(field.name)) && !computedServesNonNull(attribute, table);
+			compareField(field, attribute.type, mayBeMissing, name, where, report);
 			checkDeprecation(where, name, attribute.deprecated);
 		}
 		const writable = new Set(
@@ -147,6 +159,15 @@ function checkValidated(manifest, ir, date) {
 				...tableWhere,
 				attribute: field.name,
 				message: `${tableName}.${field.name} is required on insert and this client does not send it, so its inserts into ${tableName} are rejected`,
+			});
+		}
+		const indexed = new Set(table.projections.query.map((field) => field.name));
+		for (const field of selected.filter) {
+			if (!attributes.has(field) || indexed.has(field)) continue;
+			report('warning', 'FILTER_NOT_INDEXED', {
+				...tableWhere,
+				attribute: field,
+				message: `${tableName}.${field} is no longer indexed, and this client filters on it`,
 			});
 		}
 		for (const field of selected.write) {
@@ -235,14 +256,21 @@ function typeText(type) {
 }
 
 /**
- * The calendar day of a sunset: Harper keeps it as `YYYY-MM-DD`, and a timestamp counts by its
- * date.
- * @param {string} sunset
- * @returns {string | null} null when it does not start with a date
+ * Whether a computed attribute always has a value. The IR marks every computed attribute nullable,
+ * since an expression may yield null, but one that only names another non-null attribute of its
+ * table (`title`, `this.title`, `this['title']`) serves that attribute's value. Any other
+ * expression counts as nullable.
+ * @param {IRAttribute} attribute
+ * @param {IRTable} table
+ * @returns {boolean}
  */
-function sunsetDay(sunset) {
-	const match = /^\d{4}-\d{2}-\d{2}/.exec(sunset.trim());
-	return match ? match[0] : null;
+export function computedServesNonNull(attribute, table) {
+	const expression = attribute.computed?.from;
+	const match = expression ? DIRECT_REFERENCE.exec(expression) : null;
+	const name = match ? (match[1] ?? match[3]) : undefined;
+	if (name === undefined || name === attribute.name) return false;
+	const source = table.attributes.find((candidate) => candidate.name === name);
+	return Boolean(source && !source.nullable);
 }
 
 /**
@@ -257,9 +285,15 @@ export function todayUTC(now = new Date()) {
  * @param {string} date
  */
 export function assertISODate(date) {
-	const match = ISO_DATE.exec(date);
-	const parsed = match ? new Date(`${date}T00:00:00Z`) : null;
-	if (!parsed || Number.isNaN(parsed.getTime()) || todayUTC(parsed) !== date) {
-		throw new Error(`expected a date as YYYY-MM-DD, got "${date}"`);
-	}
+	if (!isISODate(date)) throw new Error(`expected a date as YYYY-MM-DD, got "${date}"`);
+}
+
+/**
+ * @param {string} date
+ * @returns {boolean} whether it is a real calendar day written `YYYY-MM-DD`
+ */
+function isISODate(date) {
+	if (!ISO_DATE.test(date)) return false;
+	const parsed = new Date(`${date}T00:00:00Z`);
+	return !Number.isNaN(parsed.getTime()) && todayUTC(parsed) === date;
 }

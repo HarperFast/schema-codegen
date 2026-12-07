@@ -490,11 +490,13 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
   (`checkContractManifest`) compares a manifest with the IR it will meet. Errors: a missing table,
   field or nested type; a changed primary key or field type; a field the manifest reads as required
   that the IR may now leave out; a field in `write` that is in no write projection; a field whose
-  `sunset` day (its first ten characters, compared as text) is on or before `--date` (default
-  today, UTC); and a manifest whose recomputed hash differs from `hash`. A deprecated field with
-  its sunset ahead is a warning carrying `deprecationText`. A field required on insert that a
+  `sunset` is before `--date` (default today, UTC), compared as `YYYY-MM-DD` text, or is not a
+  real `YYYY-MM-DD` day (`SUNSET_INVALID`, since it could never be enforced); and a manifest whose
+  recomputed hash differs from `hash`. A deprecated field on or before its sunset day is a warning
+  carrying `deprecationText`. A field required on insert that a
   writing manifest does not send is a warning, `INSERT_REJECTED`, as the generator warns when it
-  generates such a client. `checkContractManifests` validates the IR once for a batch. Exit 1 on
+  generates such a client, and so is a `filter` field outside the IR's `query` projection,
+  `FILTER_NOT_INDEXED`. `checkContractManifests` validates the IR once for a batch. Exit 1 on
   any error.
 - **`schema check <from-ir> <to-ir> --against <source> [--json]`**
   (`checkSchemaAgainstContracts`) runs `diffSchemaIR(from, to)` once and judges each change
@@ -516,7 +518,11 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
     elements.
 
     `attributeAdded`, `relationAdded`, `attributeBecameRequired`, `sealedChanged` and
-    `replacementChanged` break any contract that writes the table. `embeddedTableChanged` and
+    `replacementChanged` break any contract that writes the table. A narrowed build never had a
+    replacement to lose, but the manifest does not record replacement, and its hash leaves out
+    `schemaHash`, so builds sharing a contract may come from different schemas: one that lacks an
+    attribute may have narrowed it away or predate it and still send PUTs. `replacementChanged`
+    therefore breaks every writing build. `embeddedTableChanged` and
     `contractChanged` summarize other changes and are skipped. An attribute that leaves every
     write projection with no removal or read-only change to show for it (its nested type gained a
     Blob) is reported as `attributeBecameUnwritable` and breaks the contracts that write it.
@@ -530,13 +536,21 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
     substitutions, and string keys in brackets (`this['first-name']`). It is `shim` for a contract that reads the field and
     `breaking` (write) for one whose `write` holds it, because core rejects assignment to a scalar
     computed attribute. Other changes on the field (a type change, or a required field becoming
-    optional) are judged on their own.
+    optional) are judged on their own. The IR marks every computed attribute nullable, but one
+    whose expression only names another non-null attribute of its table
+    (`computedServesNonNull`: `title`, `this.title`, `this['title']`) serves that attribute's
+    value, so its `attributeBecameNullable` is dropped here and `contract check` reads it as
+    required. Any other expression stays nullable: the check does not evaluate expressions.
+  - An `indexChanged` that drops a top-level index stays `safe`, and adds a report-level
+    `FILTER_NOT_INDEXED` warning (`filterWarnings`) for the live contracts whose `filter` holds
+    the field.
   - A change's status is the worst over the live contracts; its `liveDevices` sums the contracts
     at that status (null when the source has no counts) and `builds` lists their builds.
 - **Sources** (`loadContracts`): a directory (recursive, following symbolic links once each;
-  every `harper-contract-manifest.json` must be valid, and other `.json` files count when they
-  have `manifestVersion` and `tables`; `node_modules` and dot-directories skipped; an empty result
-  is an error), a JSON file holding one manifest or a registry array, a `file:` URL, or an
+  every `.json` file must parse, after a leading byte-order mark is stripped, since a build may
+  name its manifest `<app>-<build>.manifest.json`; every `harper-contract-manifest.json` must be
+  valid, and other `.json` files count when they have `manifestVersion` and `tables`;
+  `node_modules` and dot-directories skipped; an empty result is an error), a JSON file holding one manifest or a registry array, a `file:` URL, or an
   `http(s):` URL answering with the registry read format
   `[{ hash, manifest, builds: [{ app, platform, build, publishedAt }], liveDevices, lastSeen, status, reasonCode, reason }]`.
   In a directory, a link whose target is missing, and a `harper-contract-manifest.json` that is

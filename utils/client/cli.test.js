@@ -213,9 +213,9 @@ describe('schema-codegen CLI', () => {
 			`: 1 warning\n  warning: data.Product.name is deprecated: ${REASON} (sunset ${SUNSET})\n`,
 		);
 		stdout = [];
-		expect(await run([...check, '--date', SUNSET])).toBe(1);
+		expect(await run([...check, '--date', '2027-03-02'])).toBe(1);
 		expect(stdout.join('')).toContain(
-			`: 1 error\n  error: data.Product.name reached its sunset date ${SUNSET} and may be removed: ${REASON}\n`,
+			`: 1 error\n  error: data.Product.name passed its sunset date ${SUNSET} and may be removed: ${REASON}\n`,
 		);
 		stdout = [];
 		expect(await run(['contract', 'check', 'ios', '--ir', 'removed.json', '--json'])).toBe(1);
@@ -308,6 +308,16 @@ describe('schema-codegen CLI', () => {
 		stdout = [];
 		expect(await run([...check, 'manifests'])).toBe(1);
 		expect(stdout.join('')).toContain('  for builds com.example.shop 1.0 (swift, kotlin)\n');
+		const unindexed = spikeTables();
+		delete unindexed[0].attributes.find((/** @type {any} */ a) => a.name === 'category').indexed;
+		writeIR('unindexed.json', unindexed);
+		stdout = [];
+		expect(
+			await run(['schema', 'check', 'deprecated.json', 'unindexed.json', '--against', 'manifests']),
+		).toBe(0);
+		expect(stdout.join('')).toContain(
+			'warning: data.Product.category is no longer indexed, and live contracts filter on it\n  for builds com.example.shop 2.0 (swift)\n',
+		);
 
 		expect(await run(['schema', 'check', 'removed.json', '--against', 'manifests'])).toBe(2);
 		expect(await run(['schema', 'check', 'deprecated.json', 'removed.json'])).toBe(2);

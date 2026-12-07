@@ -46,19 +46,46 @@ describe('checkContractManifest', () => {
 		).toEqual([]);
 	});
 
-	it('fails a manifest that selects a field whose sunset date has arrived', () => {
+	it('fails a manifest that selects a field past its sunset date, and warns on the day itself', () => {
 		const manifest = manifestOf(irAt('deprecated'), OLDER);
-		for (const date of [SUNSET, '2027-03-02']) {
-			const result = checkContractManifest(manifest, irAt('deprecated'), { date });
-			expect(result.ok).toBe(false);
+		const onTheDay = checkContractManifest(manifest, irAt('deprecated'), { date: SUNSET });
+		expect(onTheDay.ok).toBe(true);
+		expect(onTheDay.warnings.map((warning) => warning.code)).toEqual(['DEPRECATED']);
+		const result = checkContractManifest(manifest, irAt('deprecated'), { date: '2027-03-02' });
+		expect(result.ok).toBe(false);
+		expect(result.errors).toEqual([
+			expect.objectContaining({
+				code: 'SUNSET_PASSED',
+				attribute: 'name',
+				message: `data.Product.name passed its sunset date ${SUNSET} and may be removed: ${REASON}`,
+			}),
+		]);
+		expect(result.warnings).toEqual([]);
+	});
+
+	it('fails a selected field whose sunset date is not YYYY-MM-DD', () => {
+		const manifest = manifestOf(irAt('deprecated'), OLDER);
+		for (const sunset of [
+			'2027-3-1',
+			'2027/03/01',
+			'March 1, 2027',
+			'2027-03-01T00:00:00Z',
+			'2027-02-30',
+		]) {
+			const ir = irAt('deprecated', (tables) => {
+				tables[0].attributes.find((/** @type {any} */ a) => a.name === 'name').deprecated = {
+					reason: REASON,
+					sunset,
+				};
+			});
+			const result = checkContractManifest(manifest, ir, { date: BEFORE_SUNSET });
 			expect(result.errors).toEqual([
 				expect.objectContaining({
-					code: 'SUNSET_REACHED',
+					code: 'SUNSET_INVALID',
 					attribute: 'name',
-					message: `data.Product.name reached its sunset date ${SUNSET} and may be removed: ${REASON}`,
+					message: `data.Product.name has the sunset date ${JSON.stringify(sunset)}, which is not YYYY-MM-DD, so it cannot be enforced`,
 				}),
 			]);
-			expect(result.warnings).toEqual([]);
 		}
 	});
 
@@ -109,6 +136,55 @@ describe('checkContractManifest', () => {
 		expect(result.warnings.map((warning) => warning.code)).toEqual(['DEPRECATED']);
 	});
 
+	it('reads a computed field that names a required attribute as required', () => {
+		/** @param {any[]} tables */
+		const requireName = (tables) => {
+			tables[0].attributes.find((/** @type {any} */ a) => a.name === 'name').nullable = false;
+		};
+		const manifest = readOnlyField(
+			manifestOf(irAt('active', requireName), { select: { Product: ['name'] } }),
+			'Product',
+			'name',
+		);
+		/** @param {string} expression */
+		const errors = (expression) =>
+			checkContractManifest(
+				manifest,
+				irAt('renamed', (tables) => {
+					requireName(tables);
+					const attributes = tables[0].attributes;
+					attributes.find((/** @type {any} */ a) => a.name === 'title').nullable = false;
+					attributes.find((/** @type {any} */ a) => a.name === 'name').computedFromExpression =
+						expression;
+				}),
+				{ date: BEFORE_SUNSET },
+			).errors.map((error) => error.code);
+		expect(errors('this.title')).toEqual([]);
+		expect(errors('title.trim()')).toEqual(['FIELD_NOW_OPTIONAL']);
+	});
+
+	it('warns when a field the client filters on is no longer indexed', () => {
+		const manifest = manifestOf(irAt('active'), NEWER);
+		const result = checkContractManifest(
+			manifest,
+			irAt('active', (tables) => {
+				delete tables[0].attributes.find((/** @type {any} */ a) => a.name === 'category').indexed;
+			}),
+			{ date: BEFORE_SUNSET },
+		);
+		expect(result.ok).toBe(true);
+		expect(result.warnings).toEqual([
+			{
+				level: 'warning',
+				code: 'FILTER_NOT_INDEXED',
+				database: 'data',
+				table: 'Product',
+				attribute: 'category',
+				message: 'data.Product.category is no longer indexed, and this client filters on it',
+			},
+		]);
+	});
+
 	it('checks the nested types a manifest selects whole', () => {
 		const ir = buildSchemaIR({ tables: coverageTables(), types: coverageTypes() });
 		const manifest = manifestOf(ir, { select: { Customer: ['address'] } });
@@ -125,7 +201,7 @@ describe('checkContractManifest', () => {
 			{ date: BEFORE_SUNSET },
 		);
 		expect(result.errors.map((error) => [error.code, error.type, error.attribute])).toEqual([
-			['SUNSET_REACHED', 'Address', 'city'],
+			['SUNSET_PASSED', 'Address', 'city'],
 			['FIELD_MISSING', 'Address', 'street'],
 		]);
 	});

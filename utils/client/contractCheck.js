@@ -6,8 +6,6 @@ import { hashContractManifest } from './contractManifest.js';
 import { assertSchemaIR } from './validateSchemaIR.js';
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
-/** Schemas already validated, so checking many manifests against one validates it once. */
-const validated = new WeakSet();
 
 /**
  * @typedef {Object} ContractFinding
@@ -38,11 +36,29 @@ const validated = new WeakSet();
  * @returns {ContractCheck}
  */
 export function checkContractManifest(manifest, ir, { date = todayUTC() } = {}) {
-	if (!validated.has(ir)) {
-		assertSchemaIR(ir);
-		validated.add(ir);
-	}
+	return checkContractManifests([manifest], ir, { date })[0];
+}
+
+/**
+ * `checkContractManifest` for several manifests against one schema, which is validated once.
+ * @param {ContractManifest[]} manifests manifests that passed `assertContractManifest`
+ * @param {SchemaIR} ir
+ * @param {{ date?: string }} [options]
+ * @returns {ContractCheck[]}
+ */
+export function checkContractManifests(manifests, ir, { date = todayUTC() } = {}) {
+	assertSchemaIR(ir);
 	assertISODate(date);
+	return manifests.map((manifest) => checkValidated(manifest, ir, date));
+}
+
+/**
+ * @param {ContractManifest} manifest
+ * @param {SchemaIR} ir a validated schema
+ * @param {string} date
+ * @returns {ContractCheck}
+ */
+function checkValidated(manifest, ir, date) {
 	/** @type {ContractFinding[]} */
 	const findings = [];
 	/**
@@ -82,11 +98,13 @@ export function checkContractManifest(manifest, ir, { date = todayUTC() } = {}) 
 		});
 	};
 
-	const tables = new Map(ir.tables.map((table) => [`${table.database}\u0000${table.name}`, table]));
+	const tables = new Map(
+		ir.tables.map((table) => [JSON.stringify([table.database, table.name]), table]),
+	);
 	for (const selected of manifest.tables) {
 		const tableName = `${selected.database}.${selected.name}`;
 		const tableWhere = { database: selected.database, table: selected.name };
-		const table = tables.get(`${selected.database}\u0000${selected.name}`);
+		const table = tables.get(JSON.stringify([selected.database, selected.name]));
 		if (!table) {
 			report('error', 'TABLE_MISSING', {
 				...tableWhere,

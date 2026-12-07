@@ -178,32 +178,86 @@ describe('contract sources', () => {
 			}),
 		).rejects.toThrow(new Error(`cannot fetch contracts from ${label}: the request failed`));
 		await expect(
-			fetching(() => new Response('nope', { status: 500, statusText: 'Server Error' })),
-		).rejects.toThrow(new Error(`cannot fetch contracts from ${label}: HTTP 500 Server Error`));
+			fetching(() => new Response('nope', { status: 500, statusText: `echo ${url}` })),
+		).rejects.toThrow(new Error(`cannot fetch contracts from ${label}: HTTP 500`));
+		const unclosable = new ReadableStream({
+			cancel() {
+				throw new Error('cannot cancel');
+			},
+		});
+		await expect(fetching(() => new Response(unclosable, { status: 503 }))).rejects.toThrow(
+			new Error(`cannot fetch contracts from ${label}: HTTP 503`),
+		);
 		await expect(fetching(() => new Response('{'))).rejects.toThrow(
 			new Error(`contracts from ${label} are not JSON`),
 		);
 		await expect(
 			loadContracts('ftp://reader:secret@example.com/x?token=abc', { cwd: directory }),
 		).rejects.toThrow(/^cannot read contracts from ftp:\/\/example\.com\/x: /);
+		await expect(
+			loadContracts(` ${url}`, { cwd: directory, fetch: async () => new Response('[]') }),
+		).rejects.toThrow(`contract registry ${label} lists no contracts`);
 	});
 
-	it('warns about an empty registry, an unknown status, and a manifest that does not match its hash', () => {
-		expect(parseContractRegistry([], 'r').warnings).toEqual([
-			'contract registry r lists no contracts, so no change can break one',
-		]);
+	it('sends credentials only over https or to a loopback address', async () => {
+		const answer = JSON.stringify([registryEntry([newer], { liveDevices: 1 })]);
+		/** @type {string[]} */
+		const fetched = [];
+		/** @param {string} url */
+		const load = (url) =>
+			loadContracts(url, {
+				cwd: directory,
+				authorization: 'Bearer t',
+				fetch: async (input) => {
+					fetched.push(String(input));
+					return new Response(answer);
+				},
+			});
+		await expect(load('http://registry.example.com/ContractRegistry?k=v')).rejects.toThrow(
+			'refusing to send credentials to http://registry.example.com/ContractRegistry over plain HTTP',
+		);
+		for (const url of [
+			'https://registry.example.com/r',
+			'http://localhost:9926/r',
+			'http://127.0.0.1/r',
+			'http://[::1]/r',
+		]) {
+			await load(url);
+		}
+		expect(fetched).toHaveLength(4);
+		const anonymous = await loadContracts('http://registry.example.com/r', {
+			cwd: directory,
+			fetch: async () => new Response(answer),
+		});
+		expect(anonymous.contracts).toHaveLength(1);
+	});
+
+	it('refuses an empty registry, a manifest that does not match its hash, and a bad lastSeen', () => {
+		expect(() => parseContractRegistry([], 'r')).toThrow(
+			'contract registry r lists no contracts; a registry that every change would pass is more likely misconfigured than empty',
+		);
+		const entry = registryEntry([newer]);
+		expect(() => parseContractRegistry([{ ...entry, hash: swift.hash }], 'r')).toThrow(
+			`contract registry entry r [0] carries a manifest that does not hash to ${swift.hash}, so its builds' selection is unknown`,
+		);
+		const tampered = {
+			...entry,
+			manifest: { ...newer, tables: newer.tables.map((table) => ({ ...table, write: [] })) },
+		};
+		expect(() => parseContractRegistry([tampered], 'r')).toThrow('does not hash to');
+		for (const lastSeen of ['', 'yesterday', 7]) {
+			expect(() => parseContractRegistry([{ ...entry, lastSeen }], 'r')).toThrow(
+				'has a lastSeen that is not a timestamp',
+			);
+		}
+	});
+
+	it('warns about an unknown status', () => {
 		const entry = registryEntry([newer]);
 		const paused = parseContractRegistry([{ ...entry, status: 'paused' }], 'r');
 		expect(paused.contracts[0].status).toBe('paused');
 		expect(paused.warnings).toEqual([
 			`contract registry entry ${newer.hash} has the unknown status "paused"; checking it as live`,
-		]);
-		const tampered = {
-			...entry,
-			manifest: { ...newer, tables: newer.tables.map((table) => ({ ...table, write: [] })) },
-		};
-		expect(parseContractRegistry([tampered], 'r').warnings).toEqual([
-			`contract registry entry ${newer.hash} carries a manifest whose contents do not match its hash; checking that selection`,
 		]);
 	});
 
@@ -224,9 +278,6 @@ describe('contract sources', () => {
 		).toThrow('newer than this generator reads');
 		const minimal = parseContractRegistry([{ hash: newer.hash, manifest: newer }], 'r');
 		expect(minimal.contracts[0]).toMatchObject({ builds: [], liveDevices: null, status: 'active' });
-		expect(parseContractRegistry([{ ...entry, hash: 'other' }], 'r').warnings).toEqual([
-			`contract registry entry other carries the manifest of ${newer.hash}; checking that selection`,
-		]);
 	});
 
 	it('reads the manifest at the root of a generated package', () => {

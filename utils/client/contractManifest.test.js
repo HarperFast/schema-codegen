@@ -223,4 +223,13 @@ describe('assertContractManifest', () => {
 			),
 		).toThrow(`${at}: expected elementNullable to be a boolean`);
 	});
+
+	it('refuses a field that is written but not read', () => {
+		const manifest = manifestOf(narrow);
+		const [table, ...rest] = manifest.tables;
+		const unread = { ...table, write: [...table.write, 'ghost'] };
+		expect(() => assertContractManifest({ ...manifest, tables: [unread, ...rest] }, 'm')).toThrow(
+			'Invalid contract manifest m at $.tables[0].write: ghost is written but not read',
+		);
+	});
 });

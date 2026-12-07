@@ -499,15 +499,15 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
   longer narrows cleanly cannot make the check throw.
   - Relevance: a change on an attribute is read-relevant when the contract's `read` holds it and
     write-relevant when its `write` does; a field becoming nullable is not read-relevant to a
-    contract that already reads it as optional. A change inside a nested type is located by
-    walking its path through the old and new IR together (`locate`), because the diff reports a
-    type pair once per table, at the first path that reaches it:
-    - inside a type: it concerns a contract when a field the contract reads (or writes) on that
-      table reaches the type through the manifest's `types`. A member missing from the manifest's
-      copy of the type, other than an added one, was never generated into that build and concerns
-      nothing;
-    - across a field whose object type was replaced (`Address` to `Location`): it concerns only
-      the fields of that table making the same replacement (`reboundAttributes`).
+    contract that already reads it as optional. The diff reports a change inside a nested type
+    once per table and pair of old and new types, at the first path that reaches the pair, so
+    `locate` walks the change's path through the old and new IR together to the deepest pair and
+    member, and `viewOf` collects the pairs each contract's fields reach on each table, walking
+    the old and new IR together through the members the manifest's `types` list. The change
+    concerns a contract that reaches its pair, so a field moved to another type (`Address` to
+    `Location`) is judged apart from the fields that kept the old one. A member missing from the
+    manifest's copy of the old type was never generated into that build: only its becoming
+    required concerns the build, which writes the type without it.
 
     `attributeAdded`, `relationAdded`, `attributeBecameRequired`, `sealedChanged` and
     `replacementChanged` break any contract that writes the table. `embeddedTableChanged` and
@@ -520,8 +520,8 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
   - **Shims.** When an attribute that was not computed becomes `@deprecated` and
     `@computed(from:)`, its `attributeBecameReadOnly`, `computedChanged` and
     `serverManagedChanged` fold into one `attributeShimmed` change naming the added attributes its
-    expression reads (`replaces`): identifiers outside string literals, and string keys in
-    brackets (`this['first-name']`). It is `shim` for a contract that reads the field and
+    expression reads (`replaces`): identifiers outside string literals and inside template
+    substitutions, and string keys in brackets (`this['first-name']`). It is `shim` for a contract that reads the field and
     `breaking` (write) for one whose `write` holds it, because core rejects assignment to a scalar
     computed attribute. Other changes on the field (a type change, or a required field becoming
     optional) are judged on their own.
@@ -535,16 +535,19 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
   `[{ hash, manifest, builds: [{ app, platform, build, publishedAt }], liveDevices, lastSeen, status, reasonCode, reason }]`.
   Manifests from files are live with `liveDevices: null` and are grouped by the hash of their
   contents, recomputed, so an edited manifest that kept another's `hash` is checked on its own
-  (with a warning). A registry entry
-  is not live when its `status` is `retired`, or when `liveDevices` is 0 and `lastSeen` is set (the
+  (with a warning). A registry entry is not live when its `status` is `retired`, or when it is
+  `active` with `liveDevices` 0 and `lastSeen` set (the
   registry counts devices within its support window, and every device has moved on); with
   `lastSeen: null` no device has sent it yet, and a contract is published before its build ships,
-  so it stays live. An unknown `status` is a warning and counts as live; an empty registry is a
-  warning. An `http(s):` request carries `SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION` as its
+  so it stays live. An unknown `status` is a warning and counts as live, never idle. An empty
+  registry, an entry whose manifest does not hash to its `hash`, and a `lastSeen` that is not a
+  timestamp are errors: the check fails closed rather than pass a change against a selection it
+  cannot trust. An `http(s):` request carries `SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION` as its
   `Authorization` header: Node's `fetch` refuses credentials embedded in a URL, and an environment
-  variable keeps them out of process listings. Messages name the URL without user info, query or
-  fragment (`redactURL`). A registry entry whose manifest hashes differently from `hash` is a
-  warning, not an error: the check uses the selection it carries.
+  variable keeps them out of process listings. The header is sent only over `https:` or to a
+  loopback address (`sendsCredentialsSafely`). Messages name the URL without user info, query or
+  fragment (`redactURL`), and an HTTP error by its status alone, since a reason phrase can echo
+  the URL.
 
 ## Deprecation
 

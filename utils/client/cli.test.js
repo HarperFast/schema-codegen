@@ -349,7 +349,7 @@ describe('schema-codegen CLI', () => {
 					env,
 				});
 			expect(await runWith({})).toBe(2);
-			expect(stderr.join('')).toContain('HTTP 401 Unauthorized');
+			expect(stderr.join('')).toContain('HTTP 401');
 			expect(await runWith({ SCHEMA_CODEGEN_REGISTRY_AUTHORIZATION: 'Basic YWRtaW46cHc=' })).toBe(
 				1,
 			);

@@ -5,10 +5,9 @@
 import { diffSchemaIR } from './diffSchemaIR.js';
 
 const IDENTIFIER_TOKEN = /[A-Za-z_$][A-Za-z0-9_$]*/g;
-const STRING_LITERAL = /(['"`])(?:\\.|(?!\1)[^\\])*\1/g;
-const BRACKETED_LITERAL = /\[\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1\s*\]/g;
+const QUOTES = new Set(["'", '"', '`']);
 
-/** Their changes are reported on the tables they summarize. */
+/** Summaries of changes the diff also reports one by one. */
 const DERIVED_KINDS = new Set(['embeddedTableChanged', 'contractChanged']);
 const SHIM_KINDS = new Set(['attributeBecameReadOnly', 'computedChanged', 'serverManagedChanged']);
 /** A client that does not select a new required attribute cannot send it either. */
@@ -60,20 +59,18 @@ const NULLABLE_KINDS = new Set(['attributeBecameNullable', 'nestedAttributeBecam
  */
 
 /**
- * Where a change lands. `member`: a member of a nested type, which concerns the contracts that
- * reach the type from the change's table (`added` when the old type lacks it). `rebound`: a table
- * attribute whose object type was replaced by another, which concerns only the attributes making
- * the same replacement.
+ * Where a change lands. `member`: a member of a nested type, in the pair of old and new types the
+ * diff compared (`to` is empty when the new type is not an object; `added` when the old type lacks
+ * the member).
  * @typedef {{ kind: 'table' }
  *   | { kind: 'attribute' }
- *   | { kind: 'member', type: string, member: string, added: boolean }
- *   | { kind: 'rebound', from: string, to: string }} Location
+ *   | { kind: 'member', from: string, to: string, member: string, added: boolean }} Location
  *
  * @typedef {Object} TableView
  * @property {Map<string, ManifestField>} read
  * @property {Set<string>} write
- * @property {Set<string>} readTypes nested types its read fields reach
- * @property {Set<string>} writtenTypes nested types its writable fields reach
+ * @property {Set<string>} readPairs the old and new nested types its read fields reach, as `pairKey`
+ * @property {Set<string>} writtenPairs the same, through its writable fields
  *
  * @typedef {Object} ContractView
  * @property {RegisteredContract} contract
@@ -102,13 +99,13 @@ const NULLABLE_KINDS = new Set(['attributeBecameNullable', 'nestedAttributeBecam
  */
 export function checkSchemaAgainstContracts(from, to, contracts) {
 	const diff = diffSchemaIR(from, to);
-	const views = contracts.filter(isLive).map(viewOf);
 	const schemas = {
 		fromTables: new Map(from.tables.map((table) => [tableKey(table), table])),
 		toTables: new Map(to.tables.map((table) => [tableKey(table), table])),
 		fromTypes: new Map(from.types.map((type) => [type.name, type])),
 		toTypes: new Map(to.types.map((type) => [type.name, type])),
 	};
+	const views = contracts.filter(isLive).map((contract) => viewOf(contract, schemas));
 
 	const reported = [
 		...foldShims(diff.changes, schemas),
@@ -119,7 +116,7 @@ export function checkSchemaAgainstContracts(from, to, contracts) {
 		/** @type {ContractVerdict[]} */
 		const verdicts = [];
 		for (const view of views) {
-			const verdict = classify(change, location, view, schemas);
+			const verdict = classify(change, location, view);
 			if (!verdict) continue;
 			verdicts.push({
 				hash: view.contract.hash,
@@ -175,10 +172,9 @@ export function checkSchemaAgainstContracts(from, to, contracts) {
  * @param {SchemaChange} change
  * @param {Location} location
  * @param {ContractView} view
- * @param {Schemas} schemas
  * @returns {Omit<ContractVerdict, 'hash' | 'liveDevices' | 'builds'> | null} null when safe
  */
-function classify(change, location, view, schemas) {
+function classify(change, location, view) {
 	const key = tableKey({ database: change.database, name: change.table });
 	const table = view.tables.get(key);
 	if (!table || change.kind === 'tableAdded') return null;
@@ -220,19 +216,19 @@ function classify(change, location, view, schemas) {
 			writes = table.write.has(attribute);
 			subject = attribute;
 			break;
-		case 'member':
-			shipped = view.types.get(location.type)?.get(location.member);
-			// A member the build was generated without is one it never reads or sends.
-			if (!location.added && !shipped) return null;
-			reads = table.readTypes.has(location.type);
-			writes = table.writtenTypes.has(location.type);
-			subject = location.type;
-			break;
-		case 'rebound': {
-			const rebound = reboundAttributes(key, location, schemas);
-			reads = [...table.read.keys()].some((name) => rebound.has(name));
-			writes = [...table.write].some((name) => rebound.has(name));
-			subject = [...rebound].filter((name) => table.read.has(name)).join(', ');
+		case 'member': {
+			const pair = pairKey(location.from, location.to);
+			shipped = view.types.get(location.from)?.get(location.member);
+			reads = table.readPairs.has(pair);
+			writes = table.writtenPairs.has(pair);
+			subject = location.from;
+			// A build generated without the member never reads or sends it, so only its becoming
+			// required, which every write from the build then lacks, concerns it.
+			if (!location.added && !shipped) {
+				return change.kind === 'nestedAttributeBecameRequired' && writes
+					? { status: 'breaking', breaks: ['write'], reason: `it can write ${subject}` }
+					: null;
+			}
 			break;
 		}
 	}
@@ -246,10 +242,8 @@ function classify(change, location, view, schemas) {
 			breaks: [...new Set(/** @type {BreakAxis[]} */ (['read', ...relevant]))],
 			reason:
 				location.kind === 'member'
-					? `it reads ${location.type}, which it selects whole`
-					: location.kind === 'rebound'
-						? `it reads ${subject}`
-						: 'it selects this field',
+					? `it reads ${location.from}, which it selects whole`
+					: 'it selects this field',
 		};
 	}
 	if (relevant.length === 0) return null;
@@ -300,7 +294,7 @@ function foldShims(changes, { fromTables, toTables }) {
 			result.push(change);
 			continue;
 		}
-		const id = `${key}\u0000${change.attribute}`;
+		const id = JSON.stringify([key, change.attribute]);
 		if (folded.has(id)) continue;
 		folded.add(id);
 		const existing = new Set(before.attributes.map((attribute) => attribute.name));
@@ -336,9 +330,11 @@ function unwritableChanges(changes, { fromTables, toTables }) {
 		changes
 			.filter((change) => change.path === undefined && change.attribute !== undefined)
 			.filter((change) => ['attributeRemoved', 'attributeBecameReadOnly'].includes(change.kind))
-			.map(
-				(change) =>
-					`${tableKey({ database: change.database, name: change.table })}\u0000${change.attribute}`,
+			.map((change) =>
+				JSON.stringify([
+					tableKey({ database: change.database, name: change.table }),
+					change.attribute,
+				]),
 			),
 	);
 	/** @type {SchemaChange[]} */
@@ -353,7 +349,7 @@ function unwritableChanges(changes, { fromTables, toTables }) {
 				attribute.readOnly ||
 				!writableBefore.has(attribute.name) ||
 				writableAfter.has(attribute.name) ||
-				reported.has(`${key}\u0000${attribute.name}`)
+				reported.has(JSON.stringify([key, attribute.name]))
 			) {
 				continue;
 			}
@@ -380,25 +376,50 @@ function writableNames(table) {
 }
 
 /**
- * The attribute names a computed expression reads: plain identifiers, and string literals used as
- * property keys (`this['first-name']`).
+ * The attribute names a computed expression reads: identifiers outside string literals (and inside
+ * template substitutions), and string literals used as property keys (`this['first-name']`).
  * @param {string} expression
  * @returns {Set<string>}
  */
 function namesRead(expression) {
-	return new Set([
-		...[...expression.replace(STRING_LITERAL, ' ').matchAll(IDENTIFIER_TOKEN)].map(
-			(match) => match[0],
-		),
-		...[...expression.matchAll(BRACKETED_LITERAL)].map((match) => match[2]),
-	]);
+	/** @type {Set<string>} */
+	const names = new Set();
+	let code = '';
+	let index = 0;
+	while (index < expression.length) {
+		const quote = expression[index];
+		if (!QUOTES.has(quote)) {
+			code += quote;
+			index++;
+			continue;
+		}
+		let text = '';
+		index++;
+		while (index < expression.length && expression[index] !== quote) {
+			if (quote === '`' && expression.startsWith('${', index)) {
+				const close = expression.indexOf('}', index);
+				const end = close === -1 ? expression.length : close;
+				code += ` ${expression.slice(index + 2, end)} `;
+				index = end + 1;
+				continue;
+			}
+			if (expression[index] === '\\') index++;
+			text += expression[index] ?? '';
+			index++;
+		}
+		index++;
+		if (/\[\s*$/.test(code) && /^\s*\]/.test(expression.slice(index))) names.add(text);
+		code += ' ';
+	}
+	for (const match of code.matchAll(IDENTIFIER_TOKEN)) names.add(match[0]);
+	return names;
 }
 
 /**
  * Finds where a change lands by walking its path (`address.city`, `lines[].sku`) through the old
- * and new schemas together. diffSchemaIR reports a nested type's change once per table, at the
- * first path that reaches it, so a change inside a type is located by the type, which contracts
- * select whole, rather than by that path.
+ * and new schemas together. diffSchemaIR reports a change inside a nested type once per table and
+ * pair of old and new types, at the first path that reaches the pair, so the change is located by
+ * that pair rather than by the path.
  * @param {SchemaChange} change
  * @param {Schemas} schemas
  * @returns {Location}
@@ -412,8 +433,8 @@ function locate(change, { fromTables, toTables, fromTypes, toTypes }) {
 	let before = find(fromTables.get(key));
 	let after = find(toTables.get(key));
 	let rest = change.path.slice(change.attribute.length);
-	/** @type {{ type: string, member: string } | null} */
-	let holder = null;
+	/** @type {Location} */
+	let location = { kind: 'attribute' };
 	while (rest !== '' && before) {
 		if (rest.startsWith('[]')) {
 			if (before.kind !== 'array') break;
@@ -423,14 +444,10 @@ function locate(change, { fromTables, toTables, fromTypes, toTypes }) {
 			continue;
 		}
 		if (!rest.startsWith('.') || before.kind !== 'object') break;
-		if (after?.kind === 'object' && after.type !== before.type) {
-			return holder
-				? { kind: 'member', ...holder, added: false }
-				: { kind: 'rebound', from: before.type, to: after.type };
-		}
-		const type = before.type;
+		const from = before.type;
+		const to = after?.kind === 'object' ? after.type : '';
 		const remaining = rest;
-		const member = (fromTypes.get(type)?.attributes ?? [])
+		const member = (fromTypes.get(from)?.attributes ?? [])
 			.filter((candidate) => {
 				const end = candidate.name.length + 1;
 				return (
@@ -439,53 +456,21 @@ function locate(change, { fromTables, toTables, fromTypes, toTypes }) {
 				);
 			})
 			.sort((a, b) => b.name.length - a.name.length)[0];
-		if (!member) return { kind: 'member', type, member: rest.slice(1), added: true };
-		holder = { type, member: member.name };
+		if (!member) return { kind: 'member', from, to, member: rest.slice(1), added: true };
+		location = { kind: 'member', from, to, member: member.name, added: false };
 		before = member.type;
-		after = toTypes.get(type)?.attributes.find((candidate) => candidate.name === member.name)?.type;
+		after = toTypes.get(to)?.attributes.find((candidate) => candidate.name === member.name)?.type;
 		rest = rest.slice(member.name.length + 1);
 	}
-	return holder ? { kind: 'member', ...holder, added: false } : { kind: 'attribute' };
-}
-
-/**
- * The attributes of a table whose object type (or list element type) the change replaced the same
- * way.
- * @param {string} key
- * @param {{ from: string, to: string }} rebinding
- * @param {Schemas} schemas
- * @returns {Set<string>}
- */
-function reboundAttributes(key, rebinding, { fromTables, toTables }) {
-	const after = new Map(
-		(toTables.get(key)?.attributes ?? []).map((attribute) => [attribute.name, attribute.type]),
-	);
-	const names = new Set();
-	for (const attribute of fromTables.get(key)?.attributes ?? []) {
-		/** @type {IRType | undefined} */
-		let before = attribute.type;
-		let current = after.get(attribute.name);
-		while (before?.kind === 'array' && current?.kind === 'array') {
-			before = before.element;
-			current = current.element;
-		}
-		if (
-			before?.kind === 'object' &&
-			current?.kind === 'object' &&
-			before.type === rebinding.from &&
-			current.type === rebinding.to
-		) {
-			names.add(attribute.name);
-		}
-	}
-	return names;
+	return location;
 }
 
 /**
  * @param {RegisteredContract} contract
+ * @param {Schemas} schemas
  * @returns {ContractView}
  */
-function viewOf(contract) {
+function viewOf(contract, { fromTables, toTables, fromTypes, toTypes }) {
 	const { manifest } = contract;
 	const types = new Map(
 		manifest.types.map((type) => [
@@ -494,31 +479,51 @@ function viewOf(contract) {
 		]),
 	);
 	/**
-	 * @param {IRType} type
+	 * Adds the pairs of old and new nested types a field reaches, through the members the build has.
+	 * @param {IRType | undefined} before
+	 * @param {IRType | undefined} after
 	 * @param {Set<string>} reached
 	 */
-	const reach = (type, reached) => {
-		if (type.kind === 'array') reach(type.element, reached);
-		else if (type.kind === 'object' && !reached.has(type.type)) {
-			reached.add(type.type);
-			for (const attribute of types.get(type.type)?.values() ?? []) reach(attribute.type, reached);
+	const reach = (before, after, reached) => {
+		if (before?.kind === 'array') {
+			reach(before.element, after?.kind === 'array' ? after.element : undefined, reached);
+			return;
+		}
+		if (before?.kind !== 'object') return;
+		const to = after?.kind === 'object' ? after.type : '';
+		const pair = pairKey(before.type, to);
+		if (reached.has(pair)) return;
+		reached.add(pair);
+		const shipped = types.get(before.type);
+		const next = new Map(
+			(toTypes.get(to)?.attributes ?? []).map((attribute) => [attribute.name, attribute.type]),
+		);
+		for (const attribute of fromTypes.get(before.type)?.attributes ?? []) {
+			if (shipped?.has(attribute.name)) reach(attribute.type, next.get(attribute.name), reached);
 		}
 	};
+	const typeOf = (/** @type {IRTable | undefined} */ schema, /** @type {string} */ name) =>
+		schema?.attributes.find((attribute) => attribute.name === name)?.type;
 	/** @type {Map<string, TableView>} */
 	const tables = new Map();
 	for (const table of manifest.tables) {
+		const key = tableKey(table);
 		const write = new Set(table.write);
-		const readTypes = new Set();
-		const writtenTypes = new Set();
+		/** @type {Set<string>} */
+		const readPairs = new Set();
+		/** @type {Set<string>} */
+		const writtenPairs = new Set();
 		for (const field of table.read) {
-			reach(field.type, readTypes);
-			if (write.has(field.name)) reach(field.type, writtenTypes);
+			const before = typeOf(fromTables.get(key), field.name);
+			const after = typeOf(toTables.get(key), field.name);
+			reach(before, after, readPairs);
+			if (write.has(field.name)) reach(before, after, writtenPairs);
 		}
-		tables.set(tableKey(table), {
+		tables.set(key, {
 			read: new Map(table.read.map((field) => [field.name, field])),
 			write,
-			readTypes,
-			writtenTypes,
+			readPairs,
+			writtenPairs,
 		});
 	}
 	return { contract, tables, types };
@@ -530,6 +535,7 @@ function viewOf(contract) {
  */
 function isLive(contract) {
 	if (contract.status === 'retired') return false;
+	if (contract.status !== 'active') return true;
 	// A registry counts the devices seen within its support window. A contract no device has sent
 	// yet stays live: it is published before its build ships.
 	return !(contract.liveDevices === 0 && contract.lastSeen !== null);
@@ -553,5 +559,14 @@ function sumDevices(verdicts) {
  * @returns {string}
  */
 function tableKey(table) {
-	return `${table.database}\u0000${table.name}`;
+	return JSON.stringify([table.database, table.name]);
+}
+
+/**
+ * @param {string} from
+ * @param {string} to
+ * @returns {string}
+ */
+function pairKey(from, to) {
+	return JSON.stringify([from, to]);
 }

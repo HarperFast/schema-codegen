@@ -357,7 +357,7 @@ describe('checkSchemaAgainstContracts', () => {
 				expect.objectContaining({
 					hash: shipping.hash,
 					breaks: ['read'],
-					reason: 'it reads shipping',
+					reason: 'it reads Address, which it selects whole',
 				}),
 			],
 		});
@@ -457,10 +457,129 @@ describe('checkSchemaAgainstContracts', () => {
 				'name',
 			);
 		expect(shimmed("this['title']").replaces).toEqual(['title']);
+		expect(shimmed('`${title}`').replaces).toEqual(['title']);
+		expect(shimmed(`"this['title']"`).replaces).toEqual([]);
 		expect(shimmed("'title'")).toMatchObject({
 			status: 'shim',
 			replaces: [],
 			message: `data.Product.name is now @deprecated and @computed(from: "'title'")`,
+		});
+	});
+	it('checks an entry of unknown status as live, whatever its device count', () => {
+		const contracts = parseContractRegistry(
+			[
+				registryEntry(older, { liveDevices: 0, status: 'paused' }),
+				registryEntry(newer, { liveDevices: 900 }),
+			],
+			'r',
+		).contracts;
+		const report = checkSchemaAgainstContracts(irAt('deprecated'), irAt('removed'), contracts);
+		expect(report.status).toBe('breaking');
+		expect(report.contracts.map((contract) => contract.live)).toEqual([true, true]);
+	});
+
+	it('does not match a field moved to an identical type against changes to its old type', () => {
+		/** @param {any[]} tables */
+		const addShipping = (tables) =>
+			tables[0].attributes.push({ name: 'shipping', type: 'Address' });
+		const before = coverageIR(addShipping);
+		const after = coverageIR((tables, types) => {
+			addShipping(tables);
+			named(tables[0].attributes, 'shipping').type = 'ShippingAddress';
+			types.set('ShippingAddress', {
+				attributes: types.get('Address').attributes.map((/** @type {any} */ a) => ({ ...a })),
+			});
+			types.get('Address').attributes.shift();
+		});
+		const shipping = manifestOf(before, { select: { Customer: ['shipping'] } });
+		const address = manifestOf(before, { select: { Customer: ['address'] } });
+		const report = checkSchemaAgainstContracts(before, after, live([shipping, address]));
+		expect(changeOf(report, 'nestedAttributeRemoved')).toMatchObject({
+			path: 'address.street',
+			status: 'breaking',
+			liveDevices: 2,
+			contracts: [expect.objectContaining({ hash: address.hash })],
+		});
+	});
+
+	describe('a type swap below the root', () => {
+		/**
+		 * @param {any[]} tables
+		 * @param {Map<string, any>} types
+		 */
+		const addWrapper = (tables, types) => {
+			tables[0].attributes.push({ name: 'wrapper', type: 'Wrapper' });
+			types.set('Wrapper', { attributes: [{ name: 'child', type: 'Address' }] });
+		};
+		const before = coverageIR(addWrapper);
+		const wrapper = manifestOf(before, { select: { Customer: ['wrapper'] } });
+
+		it('reaches a build that reaches the swapped type only through the nested path', () => {
+			const after = coverageIR((tables, types) => {
+				addWrapper(tables, types);
+				types.set('Location', {
+					attributes: types
+						.get('Address')
+						.attributes.slice(1)
+						.map((/** @type {any} */ a) => ({ ...a })),
+				});
+				named(tables[0].attributes, 'address').type = 'Location';
+				named(types.get('Wrapper').attributes, 'child').type = 'Location';
+			});
+			const report = checkSchemaAgainstContracts(before, after, live([wrapper]));
+			expect(changeOf(report, 'nestedAttributeRemoved')).toMatchObject({
+				path: 'address.street',
+				status: 'breaking',
+				liveDevices: 1,
+			});
+		});
+
+		it("judges a leaf by the build's own field, not the parent member", () => {
+			const after = coverageIR((tables, types) => {
+				addWrapper(tables, types);
+				types.set('Location', {
+					attributes: types
+						.get('Address')
+						.attributes.map((/** @type {any} */ a) =>
+							a.name === 'city' ? { ...a, nullable: true } : { ...a },
+						),
+				});
+				named(types.get('Wrapper').attributes, 'child').type = 'Location';
+			});
+			const report = checkSchemaAgainstContracts(before, after, live([wrapper]));
+			expect(changeOf(report, 'nestedAttributeBecameNullable')).toMatchObject({
+				path: 'wrapper.child.city',
+				status: 'breaking',
+				contracts: [expect.objectContaining({ breaks: ['read'] })],
+			});
+		});
+	});
+
+	it('breaks writes from a build without a nested member when the member becomes required', () => {
+		const original = coverageIR();
+		/** @param {boolean} nullable */
+		const withZip = (nullable) =>
+			coverageIR((_, types) =>
+				types.get('Address').attributes.push({ name: 'zip', type: 'String', nullable }),
+			);
+		const writer = manifestOf(original, { select: { Customer: ['address'] } });
+		const reader = readOnlyField(writer, 'Customer', 'address');
+		const report = checkSchemaAgainstContracts(
+			withZip(true),
+			withZip(false),
+			live([writer, reader]),
+		);
+		expect(changeOf(report, 'nestedAttributeBecameRequired')).toMatchObject({
+			path: 'address.zip',
+			status: 'breaking',
+			liveDevices: 1,
+			contracts: [
+				expect.objectContaining({
+					hash: writer.hash,
+					breaks: ['write'],
+					reason: 'it can write Address',
+				}),
+			],
 		});
 	});
 });

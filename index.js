@@ -11,7 +11,7 @@ export {
 	hashContractManifest,
 	MANIFEST_VERSION,
 } from './utils/client/contractManifest.js';
-export { loadContracts, parseContractRegistry } from './utils/client/contractSources.js';
+export { parseContractRegistry } from './utils/client/contractSources.js';
 export { diffSchemaIR } from './utils/client/diffSchemaIR.js';
 export { emitKotlinModule } from './utils/client/emitKotlin.js';
 export { emitSwiftPackage } from './utils/client/emitSwift.js';

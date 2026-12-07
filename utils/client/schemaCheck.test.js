@@ -18,6 +18,31 @@ const older = [
 ];
 const newer = [manifestOf(irAt('active'), NEWER, 'swift')];
 
+/** @param {(tables: any[], types: Map<string, any>) => void} [mutate] */
+function coverageIR(mutate) {
+	const tables = coverageTables();
+	const types = coverageTypes();
+	mutate?.(tables, types);
+	return buildSchemaIR({ tables, types });
+}
+
+/**
+ * Each manifest as its own live contract, with `index + 1` devices.
+ * @param {import('./contractManifest.js').ContractManifest[]} manifests
+ */
+function live(manifests) {
+	return parseContractRegistry(
+		manifests.map((manifest, index) => registryEntry([manifest], { liveDevices: index + 1 })),
+		'r',
+	).contracts;
+}
+
+/**
+ * @param {any[]} attributes
+ * @param {string} name
+ */
+const named = (attributes, name) => attributes.find((attribute) => attribute.name === name);
+
 /**
  * @param {{ olderStatus?: string | null }} [options] null leaves the older contract out
  */
@@ -304,6 +329,138 @@ describe('checkSchemaAgainstContracts', () => {
 		expect(changeOf(report, 'nestedAttributeAdded')).toMatchObject({
 			status: 'breaking',
 			contracts: [expect.objectContaining({ breaks: ['write'], reason: 'it can write Address' })],
+		});
+	});
+	it('judges a field rebound to another type by that field alone', () => {
+		/** @param {any[]} tables */
+		const addShipping = (tables) =>
+			tables[0].attributes.push({ name: 'shipping', type: 'Address' });
+		const before = coverageIR(addShipping);
+		const after = coverageIR((tables, types) => {
+			addShipping(tables);
+			named(tables[0].attributes, 'shipping').type = 'Location';
+			types.set('Location', {
+				attributes: types
+					.get('Address')
+					.attributes.filter((/** @type {any} */ attribute) => attribute.name !== 'street')
+					.map((/** @type {any} */ attribute) => ({ ...attribute })),
+			});
+		});
+		const shipping = manifestOf(before, { select: { Customer: ['shipping'] } });
+		const address = manifestOf(before, { select: { Customer: ['address'] } });
+		const report = checkSchemaAgainstContracts(before, after, live([shipping, address]));
+		expect(changeOf(report, 'nestedAttributeRemoved')).toMatchObject({
+			path: 'shipping.street',
+			status: 'breaking',
+			liveDevices: 1,
+			contracts: [
+				expect.objectContaining({
+					hash: shipping.hash,
+					breaks: ['read'],
+					reason: 'it reads shipping',
+				}),
+			],
+		});
+	});
+
+	it('judges a nested type change on each table by the fields that reach the type there', () => {
+		/** @param {any[]} tables */
+		const addBilling = (tables) => tables[2].attributes.push({ name: 'billing', type: 'Address' });
+		const before = coverageIR(addBilling);
+		const after = coverageIR((tables, types) => {
+			addBilling(tables);
+			types.get('Address').attributes.shift();
+		});
+		const reader = manifestOf(before, { select: { Customer: ['address'], Attachment: ['label'] } });
+		const report = checkSchemaAgainstContracts(before, after, live([reader]));
+		expect(
+			report.changes
+				.filter((change) => change.kind === 'nestedAttributeRemoved')
+				.map((change) => [change.table, change.path, change.status])
+				.sort(),
+		).toEqual([
+			['Attachment', 'billing.street', 'safe'],
+			['Customer', 'address.street', 'breaking'],
+		]);
+	});
+
+	it('ignores a nested member a build was generated without', () => {
+		const original = coverageIR();
+		const zipped = coverageIR((_, types) =>
+			types.get('Address').attributes.push({ name: 'zip', type: 'String' }),
+		);
+		const olderBuild = manifestOf(original, { select: { Customer: ['address'] } });
+		const newerBuild = manifestOf(zipped, { select: { Customer: ['address'] } });
+		const report = checkSchemaAgainstContracts(zipped, original, live([olderBuild, newerBuild]));
+		expect(changeOf(report, 'nestedAttributeRemoved')).toMatchObject({
+			path: 'address.zip',
+			status: 'breaking',
+			liveDevices: 2,
+			contracts: [expect.objectContaining({ hash: newerBuild.hash })],
+		});
+	});
+
+	it('spares a build that reads a field as optional when the field becomes nullable', () => {
+		const required = (/** @type {any[]} */ tables) => {
+			named(tables[0].attributes, 'name').nullable = false;
+		};
+		const optionalBuild = manifestOf(irAt('active'), OLDER);
+		const requiredBuild = manifestOf(irAt('active', required), { ...OLDER, build: '1.1' });
+		const report = checkSchemaAgainstContracts(
+			irAt('active', required),
+			irAt('active'),
+			live([optionalBuild, requiredBuild]),
+		);
+		expect(changeOf(report, 'attributeBecameNullable', 'name')).toMatchObject({
+			status: 'breaking',
+			liveDevices: 2,
+			contracts: [expect.objectContaining({ hash: requiredBuild.hash, breaks: ['read'] })],
+		});
+	});
+
+	it('reports a field that leaves every write projection as breaking for builds that write it', () => {
+		const before = coverageIR();
+		const after = coverageIR((_, types) =>
+			types.get('Address').attributes.push({ name: 'photo', type: 'Blob' }),
+		);
+		const writer = manifestOf(before, { select: { Customer: ['address'] } });
+		const reader = readOnlyField(writer, 'Customer', 'address');
+		const report = checkSchemaAgainstContracts(before, after, live([writer, reader]));
+		expect(changeOf(report, 'attributeBecameUnwritable', 'address')).toMatchObject({
+			status: 'breaking',
+			breaks: ['write'],
+			message: 'coverage.Customer.address can no longer be written by clients',
+			liveDevices: 1,
+			contracts: [
+				expect.objectContaining({
+					hash: writer.hash,
+					breaks: ['write'],
+					reason: 'it can write address',
+				}),
+			],
+		});
+	});
+
+	it('names as replaced only the attributes a shim reads, not string literals', () => {
+		const contracts = live([readOnlyField(older[0], 'Product', 'name')]);
+		/** @param {string} expression */
+		const shimmed = (expression) =>
+			changeOf(
+				checkSchemaAgainstContracts(
+					irAt('active'),
+					irAt('renamed', (tables) => {
+						named(tables[0].attributes, 'name').computedFromExpression = expression;
+					}),
+					contracts,
+				),
+				'attributeShimmed',
+				'name',
+			);
+		expect(shimmed("this['title']").replaces).toEqual(['title']);
+		expect(shimmed("'title'")).toMatchObject({
+			status: 'shim',
+			replaces: [],
+			message: `data.Product.name is now @deprecated and @computed(from: "'title'")`,
 		});
 	});
 });

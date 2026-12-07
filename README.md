@@ -321,8 +321,9 @@ npx @harperfast/schema-codegen schema check previous-schema.json client/harper-s
 
 `--against` takes:
 
-- a directory: every contract manifest under it (any `.json` file that parses as one) counts as
-  live. Manifests that share a hash share a contract;
+- a directory: every contract manifest under it (each `harper-contract-manifest.json`, and any
+  other `.json` file that parses as one) counts as live. Manifests with the same contents share a
+  contract;
 - a JSON file, or a `file:` or `http(s):` URL, holding a registry of contracts in this read format:
 
   ```jsonc
@@ -372,8 +373,9 @@ Each change `diff` reports is judged against what each live contract selects:
   data. A breaking change lists the devices (from a registry) and the builds it breaks.
 
 A nested type is selected whole, so a change inside one is judged by whether a contract reaches
-that type. A new required field, or a field that becomes required, breaks every contract that writes
-the table.
+that type from the changed table. A new required field, or a field that becomes required, breaks
+every contract that writes the table, and a field that can no longer be written (such as one whose
+nested type gains a Blob) breaks every contract that writes it.
 
 ```text
 breaking: 2 changes checked against 2 live contracts

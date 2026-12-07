@@ -50,7 +50,6 @@ describe('published package', () => {
 			'emitKotlinModule',
 			'emitSwiftPackage',
 			'hashContractManifest',
-			'loadContracts',
 			'narrowSchemaIR',
 			'normalizeSyncProfiles',
 			'parseClientContract',

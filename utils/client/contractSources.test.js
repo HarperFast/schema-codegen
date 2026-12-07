@@ -25,7 +25,7 @@ describe('contract sources', () => {
 		directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codegen-contracts-'));
 	});
 	afterEach(() => {
-		fs.rmSync(directory, { recursive: true, force: true });
+		if (directory) fs.rmSync(directory, { recursive: true, force: true });
 	});
 	/**
 	 * @param {string} name
@@ -57,7 +57,7 @@ describe('contract sources', () => {
 				],
 				liveDevices: null,
 				lastSeen: null,
-				status: 'live',
+				status: 'active',
 				reasonCode: null,
 				reason: null,
 			},
@@ -71,6 +71,31 @@ describe('contract sources', () => {
 		write('bad.json', { manifestVersion: 1, hash: 'h', irVersion: 1, tables: [{}], types: [] });
 		await expect(loadContracts(directory, { cwd: '/' })).rejects.toThrow(
 			'expected a table with a database and a name',
+		);
+	});
+
+	it('refuses a corrupt manifest file, follows symbolic links once, and groups by contents', async () => {
+		write(`outside/ios/${MANIFEST_FILE}`, serializeContractManifest(swift));
+		const root = path.join(directory, 'root');
+		fs.mkdirSync(root);
+		fs.symlinkSync(path.join(directory, 'outside', 'ios'), path.join(root, 'ios'));
+		fs.symlinkSync(root, path.join(root, 'loop'));
+		const linked = await loadContracts(root, { cwd: '/' });
+		expect(linked.contracts.map((contract) => contract.builds)).toEqual([
+			[{ app: 'com.example.shop', platform: 'swift', build: '1.0', publishedAt: null }],
+		]);
+
+		const edited = { ...newer, hash: swift.hash };
+		write(`root/edited/${MANIFEST_FILE}`, serializeContractManifest(edited));
+		const grouped = await loadContracts(root, { cwd: '/' });
+		expect(grouped.contracts.map((contract) => contract.hash)).toEqual([newer.hash, swift.hash]);
+		expect(grouped.warnings).toEqual([
+			`${path.join(root, 'edited', MANIFEST_FILE)}: the manifest's contents hash to ${newer.hash}, not ${swift.hash}; checking its contents`,
+		]);
+
+		write(`root/android/${MANIFEST_FILE}`, '{');
+		await expect(loadContracts(root, { cwd: '/' })).rejects.toThrow(
+			`cannot read ${path.join(root, 'android', MANIFEST_FILE)}`,
 		);
 	});
 
@@ -98,7 +123,7 @@ describe('contract sources', () => {
 		}
 		write('one.json', serializeContractManifest(newer));
 		const { contracts } = await loadContracts('one.json', { cwd: directory });
-		expect(contracts).toEqual([expect.objectContaining({ hash: newer.hash, status: 'live' })]);
+		expect(contracts).toEqual([expect.objectContaining({ hash: newer.hash, status: 'active' })]);
 		await expect(loadContracts('missing.json', { cwd: directory })).rejects.toThrow(
 			'cannot read contracts from',
 		);
@@ -138,6 +163,50 @@ describe('contract sources', () => {
 		}
 	});
 
+	it('keeps credentials and queries out of messages about a URL', async () => {
+		const url = 'https://reader:secret@registry.example.com/ContractRegistry?token=abc#x';
+		const label = 'https://registry.example.com/ContractRegistry';
+		/** @param {() => Response} answer */
+		const fetching = (answer) =>
+			loadContracts(url, {
+				cwd: directory,
+				fetch: async () => answer(),
+			});
+		await expect(
+			fetching(() => {
+				throw new TypeError(`fetch failed for ${url}`);
+			}),
+		).rejects.toThrow(new Error(`cannot fetch contracts from ${label}: the request failed`));
+		await expect(
+			fetching(() => new Response('nope', { status: 500, statusText: 'Server Error' })),
+		).rejects.toThrow(new Error(`cannot fetch contracts from ${label}: HTTP 500 Server Error`));
+		await expect(fetching(() => new Response('{'))).rejects.toThrow(
+			new Error(`contracts from ${label} are not JSON`),
+		);
+		await expect(
+			loadContracts('ftp://reader:secret@example.com/x?token=abc', { cwd: directory }),
+		).rejects.toThrow(/^cannot read contracts from ftp:\/\/example\.com\/x: /);
+	});
+
+	it('warns about an empty registry, an unknown status, and a manifest that does not match its hash', () => {
+		expect(parseContractRegistry([], 'r').warnings).toEqual([
+			'contract registry r lists no contracts, so no change can break one',
+		]);
+		const entry = registryEntry([newer]);
+		const paused = parseContractRegistry([{ ...entry, status: 'paused' }], 'r');
+		expect(paused.contracts[0].status).toBe('paused');
+		expect(paused.warnings).toEqual([
+			`contract registry entry ${newer.hash} has the unknown status "paused"; checking it as live`,
+		]);
+		const tampered = {
+			...entry,
+			manifest: { ...newer, tables: newer.tables.map((table) => ({ ...table, write: [] })) },
+		};
+		expect(parseContractRegistry([tampered], 'r').warnings).toEqual([
+			`contract registry entry ${newer.hash} carries a manifest whose contents do not match its hash; checking that selection`,
+		]);
+	});
+
 	it('validates the registry read format', () => {
 		expect(() => parseContractRegistry({}, 'r')).toThrow('must be a JSON array');
 		expect(() => parseContractRegistry([null], 'r')).toThrow('must be an object');
@@ -154,7 +223,7 @@ describe('contract sources', () => {
 			parseContractRegistry([{ ...entry, manifest: { ...newer, manifestVersion: 2 } }], 'r'),
 		).toThrow('newer than this generator reads');
 		const minimal = parseContractRegistry([{ hash: newer.hash, manifest: newer }], 'r');
-		expect(minimal.contracts[0]).toMatchObject({ builds: [], liveDevices: null, status: 'live' });
+		expect(minimal.contracts[0]).toMatchObject({ builds: [], liveDevices: null, status: 'active' });
 		expect(parseContractRegistry([{ ...entry, hash: 'other' }], 'r').warnings).toEqual([
 			`contract registry entry other carries the manifest of ${newer.hash}; checking that selection`,
 		]);

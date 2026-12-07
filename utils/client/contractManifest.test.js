@@ -8,6 +8,7 @@ import {
 import { buildSchemaIR } from './buildSchemaIR.js';
 import { applyClientContract } from './clientContract.js';
 import {
+	assertContractManifest,
 	buildContractManifest,
 	hashContractManifest,
 	MANIFEST_VERSION,
@@ -174,5 +175,52 @@ describe('manifest hash', () => {
 		expect(manifestOf(narrow, { platform: 'kotlin', build: '9', generator: 'other@1' }).hash).toBe(
 			base,
 		);
+	});
+});
+
+describe('assertContractManifest', () => {
+	/** @param {any} type a field's type */
+	const withType = (type) => {
+		const manifest = manifestOf(narrow);
+		const [table, ...rest] = manifest.tables;
+		const [field, ...fields] = table.read;
+		return { ...manifest, tables: [{ ...table, read: [{ ...field, type }, ...fields] }, ...rest] };
+	};
+
+	it('accepts a manifest it built, and refuses one from a newer generator', () => {
+		const manifest = manifestOf(narrow);
+		expect(() => assertContractManifest(manifest, 'm')).not.toThrow();
+		expect(() =>
+			assertContractManifest({ ...manifest, manifestVersion: MANIFEST_VERSION + 1 }, 'm'),
+		).toThrow('newer than this generator reads');
+	});
+
+	it('checks field types all the way down, so a malformed one fails with a message', () => {
+		const at = 'Invalid contract manifest m at $.tables[0].read[0].type';
+		expect(() => assertContractManifest(withType({ kind: 'tuple' }), 'm')).toThrow(
+			`${at}: unknown type kind "tuple"`,
+		);
+		expect(() =>
+			assertContractManifest(withType({ kind: 'array', elementNullable: false }), 'm'),
+		).toThrow(`${at}.element: expected a type`);
+		expect(() =>
+			assertContractManifest(
+				withType({
+					kind: 'array',
+					elementNullable: false,
+					element: { kind: 'record', database: 'data' },
+				}),
+				'm',
+			),
+		).toThrow(`${at}.element: expected a database and a table`);
+		expect(() => assertContractManifest(withType({ kind: 'object' }), 'm')).toThrow(
+			`${at}: expected a type name`,
+		);
+		expect(() =>
+			assertContractManifest(
+				withType({ kind: 'array', element: { kind: 'scalar', scalar: 'Int' } }),
+				'm',
+			),
+		).toThrow(`${at}: expected elementNullable to be a boolean`);
 	});
 });

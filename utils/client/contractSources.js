@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { assertContractManifest, hashContractManifest, MANIFEST_FILE } from './contractManifest.js';
 
 const FETCH_TIMEOUT_MS = 30_000;
+const KNOWN_STATUSES = new Set(['active', 'retired']);
 
 /**
  * A build that ships a contract.
@@ -24,7 +25,7 @@ const FETCH_TIMEOUT_MS = 30_000;
  * @property {ContractBuild[]} builds
  * @property {number | null} liveDevices null when the source does not count devices
  * @property {string | null} lastSeen
- * @property {string} status `retired` once no live client uses it; anything else is live
+ * @property {string} status `active` or `retired`
  * @property {string | null} reasonCode a stable code for why it was retired
  * @property {string | null} reason the English text for it
  */
@@ -46,14 +47,15 @@ const FETCH_TIMEOUT_MS = 30_000;
  */
 export async function loadContracts(source, { cwd, fetch = globalThis.fetch, authorization }) {
 	if (/^https?:\/\//i.test(source)) {
-		return parseContractRegistry(await fetchJSON(source, fetch, authorization), source);
+		const label = redactURL(source);
+		return parseContractRegistry(await fetchJSON(source, label, fetch, authorization), label);
 	}
 	let location;
 	if (/^file:/i.test(source)) {
 		location = fileURLToPath(source);
 	} else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(source)) {
 		throw new Error(
-			`cannot read contracts from ${source}: expected a directory, a file, or an http(s) or file URL`,
+			`cannot read contracts from ${redactURL(source)}: expected a directory, a file, or an http(s) or file URL`,
 		);
 	} else {
 		location = path.resolve(cwd, source);
@@ -104,6 +106,9 @@ export function parseContractRegistry(value, origin) {
 	}
 	/** @type {string[]} */
 	const warnings = [];
+	if (value.length === 0) {
+		warnings.push(`contract registry ${origin} lists no contracts, so no change can break one`);
+	}
 	/** @type {Map<string, RegisteredContract>} */
 	const contracts = new Map();
 	value.forEach((entry, index) => {
@@ -137,6 +142,12 @@ export function parseContractRegistry(value, origin) {
 		) {
 			throw new Error(`contract registry entry ${where} has a liveDevices that is not a count`);
 		}
+		const status = textOrNull(entry.status) ?? 'active';
+		if (!KNOWN_STATUSES.has(status)) {
+			warnings.push(
+				`contract registry entry ${entry.hash} has the unknown status "${status}"; checking it as live`,
+			);
+		}
 		contracts.set(entry.hash, {
 			hash: entry.hash,
 			manifest: entry.manifest,
@@ -148,7 +159,7 @@ export function parseContractRegistry(value, origin) {
 			})),
 			liveDevices: entry.liveDevices ?? null,
 			lastSeen: textOrNull(entry.lastSeen),
-			status: textOrNull(entry.status) ?? 'live',
+			status,
 			reasonCode: textOrNull(entry.reasonCode),
 			reason: textOrNull(entry.reason),
 		});
@@ -157,8 +168,10 @@ export function parseContractRegistry(value, origin) {
 }
 
 /**
- * Contracts from manifest files: each counts as live, with no device count, and manifests that
- * share a hash (the same selection shipped by several builds or platforms) share a contract.
+ * Contracts from manifest files: each counts as live, with no device count, and manifests with the
+ * same contents (the same selection shipped by several builds or platforms) share a contract. They
+ * are grouped by the hash of their contents, so an edited manifest that kept another selection's
+ * hash is still checked on its own.
  * @param {{ manifest: ContractManifest, origin: string }[]} manifests
  * @returns {ContractSource}
  */
@@ -168,24 +181,25 @@ export function contractsFromManifests(manifests) {
 	/** @type {Map<string, RegisteredContract>} */
 	const contracts = new Map();
 	for (const { manifest, origin } of manifests) {
-		if (hashContractManifest(manifest) !== manifest.hash) {
+		const hash = hashContractManifest(manifest);
+		if (hash !== manifest.hash) {
 			warnings.push(
-				`${origin}: the manifest's contents do not match its hash ${manifest.hash}; checking that selection`,
+				`${origin}: the manifest's contents hash to ${hash}, not ${manifest.hash}; checking its contents`,
 			);
 		}
-		let contract = contracts.get(manifest.hash);
+		let contract = contracts.get(hash);
 		if (!contract) {
 			contract = {
-				hash: manifest.hash,
+				hash,
 				manifest,
 				builds: [],
 				liveDevices: null,
 				lastSeen: null,
-				status: 'live',
+				status: 'active',
 				reasonCode: null,
 				reason: null,
 			};
-			contracts.set(manifest.hash, contract);
+			contracts.set(hash, contract);
 		}
 		const build = {
 			app: manifest.app ?? null,
@@ -203,26 +217,37 @@ export function contractsFromManifests(manifests) {
 }
 
 /**
- * Every contract manifest under a directory: JSON files that parse as one, in path order. Other
- * JSON files, `node_modules` and dot-directories are skipped.
+ * Every contract manifest under a directory, in path order, following symbolic links. A file named
+ * `harper-contract-manifest.json` must be a valid manifest; another JSON file is read as one only
+ * when it has a `manifestVersion` and `tables`. `node_modules` and dot-directories are skipped.
  * @param {string} directory
  * @returns {{ manifest: ContractManifest, origin: string }[]}
  */
 function readManifestDirectory(directory) {
 	/** @type {{ manifest: ContractManifest, origin: string }[]} */
 	const found = [];
+	const visited = new Set();
 	/** @param {string} current */
 	const walk = (current) => {
-		const entries = fs
-			.readdirSync(current, { withFileTypes: true })
-			.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-		for (const entry of entries) {
-			const location = path.join(current, entry.name);
-			if (entry.isDirectory()) {
-				if (entry.name !== 'node_modules' && !entry.name.startsWith('.')) walk(location);
+		const real = fs.realpathSync(current);
+		if (visited.has(real)) return;
+		visited.add(real);
+		const names = fs.readdirSync(current).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+		for (const name of names) {
+			const location = path.join(current, name);
+			const stat = fs.statSync(location, { throwIfNoEntry: false });
+			if (!stat) continue;
+			if (stat.isDirectory()) {
+				if (name !== 'node_modules' && !name.startsWith('.')) walk(location);
 				continue;
 			}
-			if (!entry.isFile() || path.extname(entry.name).toLowerCase() !== '.json') continue;
+			if (!stat.isFile() || path.extname(name).toLowerCase() !== '.json') continue;
+			if (name === MANIFEST_FILE) {
+				const manifest = readJSON(location);
+				assertContractManifest(manifest, location);
+				found.push({ manifest, origin: location });
+				continue;
+			}
 			let value;
 			try {
 				value = JSON.parse(fs.readFileSync(location, 'utf8'));
@@ -257,11 +282,12 @@ function looksLikeManifest(value) {
 
 /**
  * @param {string} url
+ * @param {string} label the URL without credentials, query or fragment, for messages
  * @param {typeof globalThis.fetch} fetch
  * @param {string | undefined} authorization
  * @returns {Promise<unknown>}
  */
-async function fetchJSON(url, fetch, authorization) {
+async function fetchJSON(url, label, fetch, authorization) {
 	let response;
 	try {
 		response = await fetch(url, {
@@ -269,21 +295,36 @@ async function fetchJSON(url, fetch, authorization) {
 			signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
 		});
 	} catch (error) {
-		throw new Error(`cannot fetch contracts from ${url}: ${/** @type {Error} */ (error).message}`, {
+		const reason = /** @type {Error} */ (error).name === 'TimeoutError' ? 'timed out' : 'failed';
+		throw new Error(`cannot fetch contracts from ${label}: the request ${reason}`, {
 			cause: error,
 		});
 	}
 	if (!response.ok) {
+		await response.body?.cancel();
 		throw new Error(
-			`cannot fetch contracts from ${url}: HTTP ${response.status} ${response.statusText}`,
+			`cannot fetch contracts from ${label}: HTTP ${response.status} ${response.statusText}`,
 		);
 	}
 	try {
 		return await response.json();
 	} catch (error) {
-		throw new Error(`contracts from ${url} are not JSON: ${/** @type {Error} */ (error).message}`, {
-			cause: error,
-		});
+		throw new Error(`contracts from ${label} are not JSON`, { cause: error });
+	}
+}
+
+/**
+ * A URL as it may appear in a CI log: without user info, query or fragment, which can hold
+ * credentials.
+ * @param {string} url
+ * @returns {string}
+ */
+function redactURL(url) {
+	try {
+		const parsed = new URL(url);
+		return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+	} catch {
+		return '<invalid URL>';
 	}
 }
 

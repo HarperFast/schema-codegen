@@ -1,7 +1,7 @@
 /**
  * A field's lifecycle across schema versions, and the client builds that depend on it: the
  * fixture schema's `Product.name` while active, deprecated, removed, and renamed to `title` with
- * `name` kept as a `@deprecated @computed(from:)` shim.
+ * `name` kept as a `@deprecated @computed(from:)` shim; and `Product.price` retyped the same way.
  */
 import { buildSchemaIR } from '../../utils/client/buildSchemaIR.js';
 import { applyClientContract } from '../../utils/client/clientContract.js';
@@ -36,7 +36,7 @@ export const NEWER = {
  * @param {(tables: any[]) => void} [mutate]
  * @returns {any[]} live-table fixtures
  */
-export function lifecycleTables(stage, mutate) {
+function lifecycleTables(stage, mutate) {
 	const tables = spikeTables();
 	const product = tables[0];
 	const field = (/** @type {string} */ name) =>

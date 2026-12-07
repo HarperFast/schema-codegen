@@ -1,0 +1,231 @@
+/** @import { IRDeprecation, IRType, SchemaIR } from './irTypes.js' */
+/** @import { ContractManifest, ManifestField } from './contractManifest.js' */
+import { deprecationText } from '../deprecation.js';
+import { canonicalJSON } from './canonicalHash.js';
+import { hashContractManifest } from './contractManifest.js';
+import { assertSchemaIR } from './validateSchemaIR.js';
+
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * @typedef {Object} ContractFinding
+ * @property {'error' | 'warning'} level
+ * @property {string} code
+ * @property {string} [database]
+ * @property {string} [table]
+ * @property {string} [type] the nested type, for a finding inside one
+ * @property {string} [attribute]
+ * @property {string} message
+ *
+ * @typedef {Object} ContractCheck
+ * @property {string} hash the manifest's hash
+ * @property {boolean} ok whether there are no errors
+ * @property {ContractFinding[]} errors
+ * @property {ContractFinding[]} warnings
+ */
+
+/**
+ * Checks a client's contract manifest against a schema IR: whether the schema still serves every
+ * table and field the client selects, with the type and optionality the client was generated
+ * with, and still accepts the writes the client can send. A selected field whose sunset date has
+ * arrived is an error; a deprecated one is a warning that carries the reason and sunset date.
+ * @param {ContractManifest} manifest a manifest that passed `assertContractManifest`
+ * @param {SchemaIR} ir the schema the client will meet
+ * @param {{ date?: string }} [options] the day, `YYYY-MM-DD`, to judge sunset dates against;
+ *   today (UTC) by default
+ * @returns {ContractCheck}
+ */
+export function checkContractManifest(manifest, ir, { date = todayUTC() } = {}) {
+	assertSchemaIR(ir);
+	assertISODate(date);
+	/** @type {ContractFinding[]} */
+	const findings = [];
+	/**
+	 * @param {'error' | 'warning'} level
+	 * @param {string} code
+	 * @param {Omit<ContractFinding, 'level' | 'code'>} details
+	 */
+	const report = (level, code, details) => findings.push({ level, code, ...details });
+
+	const recomputed = hashContractManifest(manifest);
+	if (recomputed !== manifest.hash) {
+		report('error', 'MANIFEST_HASH_MISMATCH', {
+			message: `the manifest's hash ${manifest.hash} does not match its contents (${recomputed}); regenerate it rather than editing it`,
+		});
+	}
+
+	/**
+	 * @param {Omit<ContractFinding, 'level' | 'code' | 'message'>} where
+	 * @param {string} name the field's display name
+	 * @param {IRDeprecation | undefined} deprecated
+	 */
+	const checkDeprecation = (where, name, deprecated) => {
+		if (!deprecated) return;
+		const sunset = deprecated.sunset === null ? null : sunsetDay(deprecated.sunset);
+		if (sunset !== null && sunset <= date) {
+			const reason = deprecated.reason ? `: ${deprecated.reason}` : '';
+			report('error', 'SUNSET_REACHED', {
+				...where,
+				message: `${name} reached its sunset date ${sunset} and may be removed${reason}`,
+			});
+			return;
+		}
+		const text = deprecationText(deprecated);
+		report('warning', 'DEPRECATED', {
+			...where,
+			message: `${name} is deprecated${text ? `: ${text}` : ''}`,
+		});
+	};
+
+	const tables = new Map(ir.tables.map((table) => [`${table.database}.${table.name}`, table]));
+	for (const selected of manifest.tables) {
+		const tableName = `${selected.database}.${selected.name}`;
+		const tableWhere = { database: selected.database, table: selected.name };
+		const table = tables.get(tableName);
+		if (!table) {
+			report('error', 'TABLE_MISSING', {
+				...tableWhere,
+				message: `${tableName} is not in the schema`,
+			});
+			continue;
+		}
+		if (selected.primaryKey !== undefined && selected.primaryKey !== table.primaryKey) {
+			report('error', 'PRIMARY_KEY_CHANGED', {
+				...tableWhere,
+				message: `${tableName} is keyed by ${table.primaryKey}, not ${selected.primaryKey}`,
+			});
+		}
+		const attributes = new Map(table.attributes.map((attribute) => [attribute.name, attribute]));
+		const optional = new Map(table.projections.record.map((field) => [field.name, field.optional]));
+		for (const field of selected.read) {
+			const where = { ...tableWhere, attribute: field.name };
+			const name = `${tableName}.${field.name}`;
+			const attribute = attributes.get(field.name);
+			if (!attribute) {
+				report('error', 'FIELD_MISSING', { ...where, message: `${name} is not in the schema` });
+				continue;
+			}
+			compareField(field, attribute.type, Boolean(optional.get(field.name)), name, where, report);
+			checkDeprecation(where, name, attribute.deprecated);
+		}
+		const writable = new Set(
+			[
+				...table.projections.insert,
+				...(table.projections.upsert ?? []),
+				...table.projections.patch,
+			].map((field) => field.name),
+		);
+		for (const field of selected.write) {
+			if (!attributes.has(field) || writable.has(field)) continue;
+			report('error', 'FIELD_NOT_WRITABLE', {
+				...tableWhere,
+				attribute: field,
+				message: `${tableName}.${field} is no longer writable, and this client can write it`,
+			});
+		}
+	}
+
+	const types = new Map(ir.types.map((type) => [type.name, type]));
+	for (const selected of manifest.types) {
+		const type = types.get(selected.name);
+		if (!type) {
+			report('error', 'TYPE_MISSING', {
+				type: selected.name,
+				message: `nested type ${selected.name} is not in the schema`,
+			});
+			continue;
+		}
+		const attributes = new Map(type.attributes.map((attribute) => [attribute.name, attribute]));
+		for (const field of selected.attributes) {
+			const where = { type: selected.name, attribute: field.name };
+			const name = `${selected.name}.${field.name}`;
+			const attribute = attributes.get(field.name);
+			if (!attribute) {
+				report('error', 'FIELD_MISSING', { ...where, message: `${name} is not in the schema` });
+				continue;
+			}
+			compareField(field, attribute.type, attribute.nullable, name, where, report);
+			checkDeprecation(where, name, attribute.deprecated);
+		}
+	}
+
+	const errors = findings.filter((finding) => finding.level === 'error');
+	return {
+		hash: manifest.hash,
+		ok: errors.length === 0,
+		errors,
+		warnings: findings.filter((finding) => finding.level === 'warning'),
+	};
+}
+
+/**
+ * @param {ManifestField} field what the client was generated with
+ * @param {IRType} type the schema's type now
+ * @param {boolean} optional whether the schema may now leave it out
+ * @param {string} name
+ * @param {Omit<ContractFinding, 'level' | 'code' | 'message'>} where
+ * @param {(level: 'error' | 'warning', code: string, details: Omit<ContractFinding, 'level' | 'code'>) => void} report
+ */
+function compareField(field, type, optional, name, where, report) {
+	if (canonicalJSON(field.type) !== canonicalJSON(type)) {
+		report('error', 'FIELD_TYPE_CHANGED', {
+			...where,
+			message: `${name} is ${typeText(type)} in the schema, and this client reads it as ${typeText(field.type)}`,
+		});
+	}
+	if (!field.optional && optional) {
+		report('error', 'FIELD_NOW_OPTIONAL', {
+			...where,
+			message: `${name} may now be missing, and this client requires it`,
+		});
+	}
+}
+
+/**
+ * @param {IRType} type
+ * @returns {string}
+ */
+export function typeText(type) {
+	switch (type.kind) {
+		case 'scalar':
+			return type.scalar;
+		case 'array':
+			return `[${typeText(type.element)}${type.elementNullable ? '' : '!'}]`;
+		case 'object':
+			return type.type;
+		case 'record':
+			return `${type.database}.${type.table}`;
+		default:
+			return JSON.stringify(type);
+	}
+}
+
+/**
+ * The calendar day of a sunset: Harper keeps it as `YYYY-MM-DD`, and a timestamp counts by its
+ * date.
+ * @param {string} sunset
+ * @returns {string | null} null when it does not start with a date
+ */
+function sunsetDay(sunset) {
+	const match = /^\d{4}-\d{2}-\d{2}/.exec(sunset.trim());
+	return match ? match[0] : null;
+}
+
+/**
+ * @param {Date} [now]
+ * @returns {string} `YYYY-MM-DD`
+ */
+export function todayUTC(now = new Date()) {
+	return now.toISOString().slice(0, 10);
+}
+
+/**
+ * @param {string} date
+ */
+export function assertISODate(date) {
+	const match = ISO_DATE.exec(date);
+	const parsed = match ? new Date(`${date}T00:00:00Z`) : null;
+	if (!parsed || Number.isNaN(parsed.getTime()) || todayUTC(parsed) !== date) {
+		throw new Error(`expected a date as YYYY-MM-DD, got "${date}"`);
+	}
+}

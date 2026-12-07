@@ -40,16 +40,21 @@ describe('published package', () => {
 			'IR_VERSION',
 			'MANIFEST_VERSION',
 			'applyClientContract',
+			'assertContractManifest',
 			'assertSchemaIR',
 			'buildContractManifest',
 			'buildSchemaIR',
+			'checkContractManifest',
+			'checkSchemaAgainstContracts',
 			'diffSchemaIR',
 			'emitKotlinModule',
 			'emitSwiftPackage',
 			'hashContractManifest',
+			'loadContracts',
 			'narrowSchemaIR',
 			'normalizeSyncProfiles',
 			'parseClientContract',
+			'parseContractRegistry',
 		]);
 	});
 });

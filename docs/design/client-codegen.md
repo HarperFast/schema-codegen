@@ -481,6 +481,49 @@ shipped. The declaration is a **contract manifest**, emitted with every generate
   added to one is selected by the next generation. Whether a table can be replaced in full is a request shape,
   not a field dependency, and is not part of it either.
 
+## Contract checks
+
+Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
+`utils/client/schemaCheck.js`, `utils/client/contractSources.js`).
+
+- **`contract check <manifest|package-dir>... --ir <file> [--date] [--json]`**
+  (`checkContractManifest`) compares a manifest with the IR it will meet. Errors: a missing table,
+  field or nested type; a changed primary key or field type; a field the manifest reads as required
+  that the IR may now leave out; a field in `write` that is in no write projection; a field whose
+  `sunset` day (its first ten characters, compared as text) is on or before `--date` (default
+  today, UTC); and a manifest whose recomputed hash differs from `hash`. A deprecated field with
+  its sunset ahead is a warning carrying `deprecationText`. Exit 1 on any error.
+- **`schema check <from-ir> <to-ir> --against <source> [--json]`**
+  (`checkSchemaAgainstContracts`) runs `diffSchemaIR(from, to)` once and judges each change
+  against each live contract's manifest, so no per-contract IR is rebuilt and a selection that no
+  longer narrows cleanly cannot make the check throw.
+  - Relevance: a change on an attribute is read-relevant when the contract's `read` holds it and
+    write-relevant when its `write` does. A change inside a nested type is judged by the type,
+    found by walking the change's path through the old IR, because the diff reports a type pair
+    once per table, at the first path that reaches it. `attributeAdded`, `relationAdded`,
+    `attributeBecameRequired`, `sealedChanged` and `replacementChanged` break any contract that
+    writes the table. `embeddedTableChanged` and `contractChanged` summarize other changes and are
+    skipped.
+  - Removing a selected table, field or nested field is breaking even when the diff calls it
+    compatible (an optional field): the selection is what the client depends on.
+  - **Shims.** When an attribute that was not computed becomes `@deprecated` and
+    `@computed(from:)`, its `attributeBecameReadOnly`, `computedChanged` and
+    `serverManagedChanged` fold into one `attributeShimmed` change naming the added attributes its
+    expression mentions (`replaces`). It is `shim` for a contract that reads the field and
+    `breaking` (write) for one whose `write` holds it, because core rejects assignment to a scalar
+    computed attribute. Other changes on the field (a type change, or a required field becoming
+    optional) are judged on their own.
+  - A change's status is the worst over the live contracts; its `liveDevices` sums the contracts
+    at that status (null when the source has no counts) and `builds` lists their builds.
+- **Sources** (`loadContracts`): a directory (recursive; `.json` files with `manifestVersion` and
+  `tables`; `node_modules` and dot-directories skipped; an empty result is an error), a JSON file
+  holding one manifest or a registry array, a `file:` URL, or an `http(s):` URL answering with the
+  registry read format
+  `[{ hash, manifest, builds: [{ app, platform, build, publishedAt }], liveDevices, lastSeen, status, reasonCode, reason }]`.
+  Manifests from files are live with `liveDevices: null` and are grouped by hash. A registry entry
+  whose `status` is `retired` is not live. A registry entry whose manifest hashes differently
+  from `hash` is a warning, not an error: the check uses the selection it carries.
+
 ## Deprecation
 
 `@deprecated(reason:)` is a GraphQL-spec directive; Harper keeps it on the attribute as
@@ -554,6 +597,8 @@ runs in CI without a Harper instance; errors exit non-zero with a one-line messa
 ```
 schema-codegen generate-client --ir client/harper-schema.json --swift ios/HarperModels --kotlin android/harper-models [--contract harper-contract.yaml] [--build <id>]
 schema-codegen diff old.json new.json [--json] [--fail-on read,write,storage]
+schema-codegen contract check ios/HarperModels --ir client/harper-schema.json [--date YYYY-MM-DD] [--json]
+schema-codegen schema check old.json new.json --against <dir|file|url> [--json]
 ```
 
 A remote `--url` mode is deliberately absent: the only remote schema surface today is

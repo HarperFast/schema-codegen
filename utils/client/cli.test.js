@@ -2,9 +2,18 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spikeProfiles, spikeTables } from '../../test/fixtures/clientSchema.js';
+import {
+	irAt,
+	manifestOf,
+	NEWER,
+	OLDER,
+	REASON,
+	registryEntry,
+	SUNSET,
+} from '../../test/fixtures/contractLifecycle.js';
 import { buildSchemaIR } from './buildSchemaIR.js';
 import { serializeSchemaIR } from './clientOutputs.js';
 import { runCli } from './cli.js';
@@ -157,6 +166,145 @@ describe('schema-codegen CLI', () => {
 			write: 'identical',
 			storage: 'identical',
 		});
+	});
+
+	/**
+	 * @param {string} name
+	 * @param {import('../../test/fixtures/contractLifecycle.js').Stage} stage
+	 */
+	const writeStage = (name, stage) => {
+		fs.writeFileSync(path.join(directory, name), serializeSchemaIR(irAt(stage)));
+		return name;
+	};
+
+	it('checks a generated package against a schema IR with contract check', async () => {
+		writeStage('active.json', 'active');
+		writeStage('deprecated.json', 'deprecated');
+		writeStage('removed.json', 'removed');
+		fs.writeFileSync(
+			path.join(directory, 'harper-contract.yaml'),
+			'app: com.example.shop\nselect:\n  Product: [name, price]\n',
+		);
+		const generate = [
+			'generate-client',
+			'--ir',
+			'active.json',
+			'--contract',
+			'harper-contract.yaml',
+		];
+		expect(
+			await run([...generate, '--swift', 'ios', '--kotlin', 'android', '--build', '1.0']),
+		).toBe(0);
+		const hash = JSON.parse(
+			fs.readFileSync(path.join(directory, 'ios', 'harper-contract-manifest.json'), 'utf8'),
+		).hash.slice(0, 12);
+		stdout = [];
+
+		expect(await run(['contract', 'check', 'ios', 'android', '--ir', 'active.json'])).toBe(0);
+		expect(stdout.join('')).toBe(
+			`${path.join('ios', 'harper-contract-manifest.json')} (com.example.shop 1.0 (swift), ${hash}): ok\n` +
+				`${path.join('android', 'harper-contract-manifest.json')} (com.example.shop 1.0 (kotlin), ${hash}): ok\n`,
+		);
+		stdout = [];
+		const check = ['contract', 'check', 'ios', '--ir', 'deprecated.json'];
+		expect(await run([...check, '--date', '2027-02-28'])).toBe(0);
+		expect(stdout.join('')).toContain(
+			`: 1 warning\n  warning: data.Product.name is deprecated: ${REASON} (sunset ${SUNSET})\n`,
+		);
+		stdout = [];
+		expect(await run([...check, '--date', SUNSET])).toBe(1);
+		expect(stdout.join('')).toContain(
+			`: 1 error\n  error: data.Product.name reached its sunset date ${SUNSET} and may be removed: ${REASON}\n`,
+		);
+		stdout = [];
+		expect(await run(['contract', 'check', 'ios', '--ir', 'removed.json', '--json'])).toBe(1);
+		const report = JSON.parse(stdout.join(''));
+		expect(report).toMatchObject({
+			ok: false,
+			manifests: [
+				{
+					path: path.join('ios', 'harper-contract-manifest.json'),
+					app: 'com.example.shop',
+					platform: 'swift',
+					build: '1.0',
+					ok: false,
+					errors: [{ code: 'FIELD_MISSING', attribute: 'name' }],
+				},
+			],
+		});
+
+		expect(await run(['contract', 'check', 'ios'])).toBe(2);
+		expect(await run(['contract', 'check', '--ir', 'active.json'])).toBe(2);
+		expect(await run(['contract', 'check', 'ios', '--ir', 'active.json', '--date', '3/1'])).toBe(2);
+		expect(await run(['contract', 'check', 'missing', '--ir', 'active.json'])).toBe(2);
+		expect(await run(['contract', 'verify'])).toBe(2);
+		expect(stderr.join('')).toContain('contract has one subcommand, check; got "verify"');
+	});
+
+	it('classifies a schema change against live contracts with schema check', async () => {
+		writeStage('deprecated.json', 'deprecated');
+		writeStage('removed.json', 'removed');
+		const older = [
+			manifestOf(irAt('active'), OLDER, 'swift'),
+			manifestOf(irAt('active'), OLDER, 'kotlin'),
+		];
+		const newer = [manifestOf(irAt('active'), NEWER, 'swift')];
+		/** @param {string} olderStatus */
+		const writeRegistry = (olderStatus) => {
+			const file = path.join(directory, 'registry.json');
+			fs.writeFileSync(
+				file,
+				JSON.stringify([
+					registryEntry(older, { liveDevices: 1200, status: olderStatus }),
+					registryEntry(newer, { liveDevices: 900 }),
+				]),
+			);
+			return pathToFileURL(file).href;
+		};
+		const check = ['schema', 'check', 'deprecated.json', 'removed.json', '--against'];
+
+		expect(await run([...check, writeRegistry('live')])).toBe(1);
+		expect(stdout.join('')).toBe(
+			[
+				'breaking: 1 change checked against 2 live contracts',
+				'breaking: data.Product.name removed',
+				'  for 1,200 devices on builds com.example.shop 1.0 (swift, kotlin)',
+				`    ${older[0].hash.slice(0, 12)} breaks read: it selects this field`,
+				'',
+			].join('\n'),
+		);
+		stdout = [];
+		expect(await run([...check, writeRegistry('retired')])).toBe(0);
+		expect(stdout.join('')).toBe(
+			[
+				'safe: 1 change checked against 1 live contract (1 retired, not checked)',
+				'safe: data.Product.name removed',
+				'',
+			].join('\n'),
+		);
+		stdout = [];
+		expect(await run([...check, writeRegistry('live'), '--json'])).toBe(1);
+		expect(JSON.parse(stdout.join(''))).toMatchObject({
+			status: 'breaking',
+			changes: [{ kind: 'attributeRemoved', attribute: 'name', liveDevices: 1200 }],
+		});
+
+		fs.mkdirSync(path.join(directory, 'manifests'));
+		[...older, ...newer].forEach((manifest, index) =>
+			fs.writeFileSync(
+				path.join(directory, 'manifests', `${index}.json`),
+				JSON.stringify(manifest),
+			),
+		);
+		stdout = [];
+		expect(await run([...check, 'manifests'])).toBe(1);
+		expect(stdout.join('')).toContain('  for builds com.example.shop 1.0 (swift, kotlin)\n');
+
+		expect(await run(['schema', 'check', 'removed.json', '--against', 'manifests'])).toBe(2);
+		expect(await run(['schema', 'check', 'deprecated.json', 'removed.json'])).toBe(2);
+		expect(await run([...check, 'nowhere'])).toBe(2);
+		expect(await run(['schema'])).toBe(2);
+		expect(stderr.join('')).toContain('schema has one subcommand, check\n');
 	});
 
 	it('runs as an executable and sets the exit code', () => {

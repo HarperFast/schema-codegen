@@ -288,6 +288,93 @@ table, a new required attribute, or a new computed attribute or relationship on 
 component logs which changes break reads, writes or the device's storage. To enforce this in CI,
 compare two IR files with the CLI; an IR file whose hashes do not match its contents is refused.
 
+### Contract checks
+
+Two CLI commands check contract manifests in CI: `contract check` in the app's pipeline, and
+`schema check` in the server's.
+
+**`contract check`** checks one or more manifests (a manifest file, or a generated package
+directory that holds one) against the schema IR the app will meet:
+
+```bash
+npx @harperfast/schema-codegen contract check ios/HarperModels android/harper-models --ir client/harper-schema.json
+```
+
+It fails (exit 1) when a manifest selects:
+
+- a table or field the schema no longer has, or a field whose type changed;
+- a field the client requires that the schema may now leave out, or a field it can write that is
+  no longer writable;
+- a field whose `sunset` date has arrived (UTC). Use `--date YYYY-MM-DD` to judge sunsets against
+  another day, such as a planned release date.
+
+A deprecated field whose sunset is still ahead is a warning that gives the reason and the sunset
+date. A manifest whose hash does not match its contents also fails, because it was edited after
+generation. `--json` prints every finding with a stable `code`.
+
+**`schema check`** classifies a schema change against the contracts still in use: it takes the
+current IR and the proposed one, like `diff`, and a source of live contracts:
+
+```bash
+npx @harperfast/schema-codegen schema check previous-schema.json client/harper-schema.json --against contracts/
+```
+
+`--against` takes:
+
+- a directory: every contract manifest under it (any `.json` file that parses as one) counts as
+  live. Manifests that share a hash share a contract;
+- a JSON file, or a `file:` or `http(s):` URL, holding a registry of contracts in this read format:
+
+  ```jsonc
+  [
+  	{
+  		"hash": "<manifest hash>",
+  		"manifest": {}, // the harper-contract-manifest.json
+  		"builds": [
+  			{
+  				"app": "com.example.shop",
+  				"platform": "swift",
+  				"build": "1.4.0 (212)",
+  				"publishedAt": "<ISO 8601>",
+  			},
+  		],
+  		"liveDevices": 1204, // null when unknown
+  		"lastSeen": "<ISO 8601>",
+  		"status": "live", // "retired" contracts are not checked
+  		"reasonCode": null, // why a contract was retired: a stable code...
+  		"reason": null, // ...and its English text
+  	},
+  ]
+  ```
+
+Each change `diff` reports is judged against what each live contract selects:
+
+- **safe**: it touches nothing a live contract selects, or touches it compatibly (an added
+  optional field, a new index);
+- **safe with a shim**: a selected field was renamed or retyped, and the old field stays as
+  `@deprecated @computed(from: "...")` over its replacement, so clients that read it keep working.
+  A computed attribute rejects writes, so the shim is breaking for a contract that can write the
+  field;
+- **breaking**: a live contract selects what the change removes or breaks. Removing a selected
+  field is breaking even when the field is optional, because the clients that select it lose its
+  data. A breaking change lists the devices (from a registry) and the builds it breaks.
+
+A nested type is selected whole, so a change inside one is judged by whether a contract reaches
+that type. A new required field, or a field that becomes required, breaks every contract that writes
+the table.
+
+```text
+breaking: 2 changes checked against 2 live contracts
+breaking: data.Product.name removed
+  for 1,204 devices on builds com.example.shop 1.0 (swift, kotlin)
+    4a995437f28e breaks read: it selects this field
+safe: data.Product.title added
+```
+
+The command exits with 1 when any change is breaking; `--json` prints the full report. To remove a
+field, deprecate it with a `sunset` date, keep it as a shim if it is being replaced, and remove it
+once `schema check` reports the removal as safe: no live contract selects it any more.
+
 ### CLI
 
 The `schema-codegen` command generates client packages from an IR file, without a running Harper:
@@ -304,7 +391,9 @@ npx @harperfast/schema-codegen diff previous-schema.json client/harper-schema.js
 ```
 
 `diff` exits with 1 when the change breaks any of the listed axes (`read`, `write`, `storage`; all
-three by default), and `--json` prints the full report.
+three by default), and `--json` prints the full report. `contract check` and `schema check` are
+described in [Contract checks](#contract-checks). Every command exits with 2 on a usage or input
+error.
 
 ## Development
 

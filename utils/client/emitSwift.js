@@ -67,6 +67,7 @@ const MODULE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * @property {string | null} [app]
  * @property {string | null} [build]
  * @property {string} [schemaHash] the full schema's hash when the IR was narrowed
+ * @property {string[]} [functions] the sync profile functions the client calls
  */
 
 /**

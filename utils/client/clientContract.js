@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { projectionsOf, requiredOnInsert } from './buildSchemaIR.js';
 import { hashContracts, hashProfile } from './contractHash.js';
+import { compareText, FUNCTION_NAME } from './syncProfiles.js';
 
-const CONTRACT_KEYS = new Set(['app', 'build', 'select']);
+const CONTRACT_KEYS = new Set(['app', 'build', 'select', 'functions']);
 const SINGLE_LINE = /^[^\p{Cc}\u2028\u2029]+$/u;
 const IDENTIFIER_TOKEN = /[A-Za-z_$][A-Za-z0-9_$]*/g;
 const STRING_LITERAL = /(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
@@ -16,6 +17,7 @@ const STRING_LITERAL = /(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
  * @property {string | null} build the build recorded in the manifest
  * @property {Record<string, string[] | '*'> | null} select per table, the fields the client
  *   depends on; null selects every field of every table
+ * @property {string[]} functions the sync profile functions the client calls, sorted
  */
 
 /**
@@ -26,6 +28,8 @@ const STRING_LITERAL = /(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
  * @property {string | null} app
  * @property {string | null} build
  * @property {string} schemaHash the full schema's hash, before narrowing
+ * @property {string[]} functions the functions the client calls, sorted; each one is declared by a
+ *   profile the client keeps
  * @property {IRDiagnostic[]} diagnostics warnings about the selection
  */
 
@@ -53,15 +57,18 @@ export async function loadClientContractFile(filePath) {
  * @returns {ContractDocument}
  */
 export function parseClientContract(document) {
-	if (document === undefined || document === null) return { app: null, build: null, select: null };
+	if (document === undefined || document === null)
+		return { app: null, build: null, select: null, functions: [] };
 	/** @type {string[]} */
 	const problems = [];
 	if (!isPlainObject(document)) {
-		throw new Error('invalid client contract: expected a mapping with app, build and select');
+		throw new Error(
+			'invalid client contract: expected a mapping with app, build, select and functions',
+		);
 	}
 	for (const key of Object.keys(document)) {
 		if (!CONTRACT_KEYS.has(key))
-			problems.push(`unknown key "${key}" (expected app, build, select)`);
+			problems.push(`unknown key "${key}" (expected app, build, select, functions)`);
 	}
 	const app = singleLine(document.app, 'app', problems);
 	// YAML reads an unquoted 1.10 as the number 1.1, so a build must be written as a string.
@@ -93,8 +100,22 @@ export function parseClientContract(document) {
 			}
 		}
 	}
+	/** @type {string[]} */
+	let functions = [];
+	if ('functions' in document) {
+		const listed = document.functions;
+		if (!Array.isArray(listed) || !listed.every((name) => typeof name === 'string')) {
+			problems.push('functions must be a list of function names ([] when the client calls none)');
+		} else {
+			for (const name of listed) {
+				if (!FUNCTION_NAME.test(name))
+					problems.push(`functions: "${name}" is not a function name (an identifier)`);
+			}
+			functions = [...new Set(listed)].sort(compareText);
+		}
+	}
 	if (problems.length > 0) throw contractError(problems);
-	return { app, build, select };
+	return { app, build, select, functions };
 }
 
 /**
@@ -103,7 +124,8 @@ export function parseClientContract(document) {
  * tables remain, each with its selected fields plus the primary key and the attributes a selected
  * client-side `@computed` attribute is computed from. Nothing else decides the selection, so a
  * server-side change to a sync profile never adds or removes a field. A profile that covers a
- * table the contract does not select is left out. Selecting an unknown table or field is an error.
+ * table the contract does not select is left out. Selecting an unknown table or field is an error,
+ * and so is calling a function that no profile the client keeps declares.
  * @param {SchemaIR} ir a valid schema IR
  * @param {unknown} [document] the parsed contract file
  * @param {{ build?: string | null }} [overrides] `build` replaces the contract's
@@ -115,11 +137,73 @@ export function applyClientContract(ir, document, overrides = {}) {
 	const problems = [];
 	const build = singleLine(overrides.build, 'build', problems) ?? contract.build;
 	if (problems.length > 0) throw contractError(problems);
-	if (contract.select === null) {
-		return { ir, app: contract.app, build, schemaHash: ir.schemaHash, diagnostics: [] };
+	const { ir: client, diagnostics } =
+		contract.select === null ? { ir, diagnostics: [] } : narrowSchemaIR(ir, contract.select);
+	checkFunctions(contract.functions, client, ir);
+	return {
+		ir: client,
+		app: contract.app,
+		build,
+		schemaHash: ir.schemaHash,
+		functions: contract.functions,
+		diagnostics,
+	};
+}
+
+/**
+ * Checks that every function the contract calls is declared by a profile the client keeps.
+ * @param {string[]} functions
+ * @param {SchemaIR} client the IR the client is generated from
+ * @param {SchemaIR} ir the whole schema, to say why a function is not available
+ */
+function checkFunctions(functions, client, ir) {
+	/**
+	 * @param {SchemaIR} schema
+	 * @returns {Map<string, string[]>} function name → the profiles that declare it
+	 */
+	const declared = (schema) => {
+		/** @type {Map<string, string[]>} */
+		const byName = new Map();
+		for (const profile of schema.profiles) {
+			for (const entry of profile.functions ?? []) {
+				byName.set(entry.name, [...(byName.get(entry.name) ?? []), profile.name]);
+			}
+		}
+		return byName;
+	};
+	const available = declared(client);
+	const everywhere = declared(ir);
+	/** @type {string[]} */
+	const problems = [];
+	for (const name of functions) {
+		if (available.has(name)) continue;
+		const dropped = everywhere.get(name);
+		if (dropped) {
+			problems.push(
+				`functions: "${name}" is declared by sync profile ${dropped.map((profile) => `"${profile}"`).join(', ')}, which the client leaves out because it covers a table the contract does not select`,
+			);
+			continue;
+		}
+		// A profile with an error is left out of the IR, its functions with it.
+		const invalid = [
+			...new Set(
+				ir.diagnostics
+					.filter((diagnostic) => diagnostic.level === 'error' && diagnostic.profile)
+					.map((diagnostic) => `"${diagnostic.profile}"`),
+			),
+		];
+		const known = [...available.keys()].sort(compareText);
+		const left =
+			invalid.length === 0
+				? ''
+				: invalid.length === 1
+					? `; sync profile ${invalid[0]} has errors and is left out`
+					: `; sync profiles ${invalid.join(', ')} have errors and are left out`;
+		problems.push(
+			`functions: no sync profile declares a function named "${name}" (${known.length > 0 ? `declared: ${known.join(', ')}` : 'no profile the client keeps declares functions'}${left})`,
+		);
 	}
-	const { ir: narrowed, diagnostics } = narrowSchemaIR(ir, contract.select);
-	return { ir: narrowed, app: contract.app, build, schemaHash: ir.schemaHash, diagnostics };
+	if (problems.length > 0) throw contractError(problems);
 }
 
 /**

@@ -73,9 +73,10 @@ function lifecycleTables(stage, mutate) {
 /**
  * @param {Stage} stage
  * @param {(tables: any[]) => void} [mutate]
+ * @param {unknown} [syncProfiles] the parsed `sync.yaml`; `spikeProfiles` by default
  */
-export function irAt(stage, mutate) {
-	return buildSchemaIR({ tables: lifecycleTables(stage, mutate), syncProfiles: spikeProfiles() });
+export function irAt(stage, mutate, syncProfiles = spikeProfiles()) {
+	return buildSchemaIR({ tables: lifecycleTables(stage, mutate), syncProfiles });
 }
 
 /**
@@ -91,6 +92,7 @@ export function manifestOf(ir, contract, platform = 'swift') {
 		app: client.app,
 		build: client.build,
 		schemaHash: client.schemaHash,
+		functions: client.functions,
 	});
 }
 

@@ -164,6 +164,15 @@ timestamps):
 					},
 				},
 			],
+			// present only when the profile declares functions; sorted by name
+			"functions": [
+				{
+					"name": "spendSummary",
+					"reads": [
+						{ "database": "data", "table": "Order", "attributes": ["amount", "customerId"] },
+					],
+				},
+			],
 		},
 	],
 	"diagnostics": [
@@ -341,8 +350,36 @@ claim/user reference (`$$` escapes a literal `$`); a list of scalars is literal 
 other `$` reference, empty list or object is invalid. Normalized to per-table `{type: 'all'}` or
 `{type: 'match', conditions: [...]}`.
 
+**Functions.** A profile may declare the functions it ships to clients, and what each reads:
+
+```yaml
+profiles:
+  my-orders:
+    tables: [Order]
+    functions:
+      spendSummary:
+        reads:
+          Order: [customerId, amount]
+      ping:
+        reads: {}
+```
+
+Only the declaration is in `sync.yaml`; the server owns the function's source. A function's name
+is an identifier (`[A-Za-z_][A-Za-z0-9_]*`), so every client can call it as written. `reads` is
+required (`{}` for a function that reads nothing), so a forgotten declaration is an error rather
+than a function declared to read nothing. Its keys are the profile's own tables, by name or as
+`database.Table` (a profile lists a name once, so a name is never ambiguous), since a function
+reads only what its profile covers. Its values are non-empty lists of stored attribute names; `'*'` and relationships are refused. The IR records `functions: [{ name, reads: [{ database,
+table, attributes }] }]`, everything sorted and de-duplicated, only on profiles that declare a
+function. Two profiles may declare the same name. The diagnostic for a function error carries
+`function` beside `profile`. Functions do not bump `irVersion`: they enter only the profile's
+definition hash (`profiles[].hash`), and only when present, never a table hash, `schemaHash` or
+the hello-frame hash, so every existing IR keeps its hashes. A generator that predates them refuses
+an IR that has them, because the profile hash it recomputes does not match, which fails closed.
+
 **Profiles fail closed.** Any error — unknown table or database, unknown scope attribute, invalid
-scope value or reference, empty table list, invalid direction or retention — invalidates the
+scope value or reference, empty table list, invalid direction or retention, or a malformed function
+(unknown key, a table the profile does not sync, an unknown field, no `reads`) — invalidates the
 whole profile: it is left out of `profiles` (and out of generated code), and the IR carries an
 `error` diagnostic naming it. A scope that loses a condition can never degrade into `all`.
 Warnings (a scope attribute without an index) keep the profile. Profiles bind tables by name in
@@ -364,7 +401,8 @@ limit left on; it is loaded only when `syncProfiles` is configured.
   profile membership — none of them changes what a device stores or sends.
 - `tables[].hash` = SHA-256 of the canonical JSON (sorted keys) of the table contract;
   `schemaHash` = hash of `{irVersion, tables: [table contracts]}`; `profiles[].hash` = hash of the
-  profile definition (its "version"); `profiles[].schemaHash` = hash of the sorted
+  profile definition (its "version"), including its functions and their reads only when it declares
+  any, so a profile without functions hashes as before; `profiles[].schemaHash` = hash of the sorted
   `{database, table, hash}` of the profile's tables — **the value the `hello` frame carries**.
   `irVersion` is inside every hash and is bumped whenever a mapping or canonicalization change
   alters what a device stores or sends, so such a change reads as unknown drift, never a false
@@ -414,8 +452,8 @@ shipped. The declaration is a **contract manifest**, emitted with every generate
   the IR describes, resolved into explicit lists at generation time (the frozen default): a field
   added later belongs to the next build, never to one already shipped. A `harper-contract.yaml`
   (`app`, optional quoted `build`, `select: { Table: [fields] | '*' }`, `database.Table` keys for
-  other databases or ambiguous names) narrows it. Unknown keys, tables and fields, relationships,
-  fields that embed an unselected table, an empty `select` and an unquoted numeric `build` (YAML
+  other databases or ambiguous names, optional `functions: [names]`) narrows it. Unknown keys,
+  tables and fields, relationships, fields that embed an unselected table, an empty `select` and an unquoted numeric `build` (YAML
   reads `1.10` as `1.1`) are errors, reported together, and nothing is regenerated; a missing
   contract file is an error rather than a silent widening.
 - **Narrowing** (`narrowSchemaIR`) produces a valid IR over the selected tables: their selected
@@ -441,6 +479,11 @@ shipped. The declaration is a **contract manifest**, emitted with every generate
   `CONTRACT_EMBEDDED_UNWRITABLE`; selecting the embedded table whole makes it writable again.
   `omitted` enters the table contract hash only when present, and an embedding table's hash covers
   it through the embedded table's shape.
+- **Functions.** `functions` lists the sync profile functions the build calls (`[]` or absent: none).
+  `applyClientContract` checks each against the profiles the client keeps after narrowing; a
+  function no kept profile declares is an error that says whether its profile was dropped by the
+  selection, left out for errors, or never declared it. The manifest lists the names, sorted, and
+  leaves out their reads: the server owns them, and they can change without changing the build.
 - **Publication.** A manifest is never written over a file at its path that does not parse as a
   generated manifest, so a contract kept in the package directory is safe.
 - **Manifest** (`harper-contract-manifest.json` at the package root; `buildContractManifest`):
@@ -470,16 +513,35 @@ shipped. The declaration is a **contract manifest**, emitted with every generate
 	],
 	// nested types the read fields reach, with the same field shape
 	"types": [{ "name": "Address", "attributes": [] }],
+	"functions": ["spendSummary"], // sync profile functions the build calls, sorted
 }
 ```
 
+`generator` is the schema-codegen that wrote the manifest (`GENERATOR`), not the one recorded in the
+IR it was generated from: a newer codegen generating from an older IR file says so. It is not
+hashed.
+
 - **Manifest hash** = SHA-256 of the canonical JSON of `{manifestVersion, irVersion, tables,
-  types}`, everything sorted by name. App, platform, build, generator and the full schema hash are
-  publication metadata and stay out, so equal hashes mean the same field-level contract, a field
-  the client does not select never changes it, and builds of different apps or platforms that
-  depend on the same fields share it. Nested types and `'*'` tables are selected whole: a field
-  added to one is selected by the next generation. Whether a table can be replaced in full is a request shape,
+  types, functions}`, everything sorted by name, with `functions` dropped when it is empty or
+  absent. App, platform, build, generator and the full schema hash are publication metadata and
+  stay out, so equal hashes mean the same field-level contract and the same functions, a field the
+  client does not select never changes it, and builds of different apps or platforms that depend on
+  the same fields and call the same functions share it. Nested types and `'*'` tables are
+  selected whole: a field added to one is selected by the next generation. Whether a table can be replaced in full is a request shape,
   not a field dependency, and is not part of it either.
+- **`manifestVersion` stays 1 for `functions`.** Read literally, "bump it whenever what a manifest
+  lists, or how its hash is computed, changes" calls for 2. The version is in the hash so that one
+  hash can never stand for two different contracts. Bumping it would rehash every manifest already
+  published, so every shipped build would lose its contract, and it would add no safety. A manifest
+  that calls no functions hashes exactly as in 2.3.0 and means the same thing. A manifest that
+  calls functions hashes over a member that no earlier version wrote, so it cannot match an earlier
+  hash. A reader that predates `functions` fails closed on such a manifest: the hash it recomputes
+  without the member does not match (`MANIFEST_HASH_MISMATCH` in `contract check`, exit 2 for a
+  registry). The rule now reads: bump for a change to what a member means, or to how an
+  earlier version's manifest hashes; a new member hashed only when present needs no bump. One
+  consequence: a 2.3.0 manifest, which does not say what it calls, shares its hash with a later
+  manifest of the same selection that calls nothing. A registry that recorded functions for that
+  hash by hand keeps them, which over-syncs but never under-syncs.
 
 ## Contract checks
 
@@ -496,8 +558,10 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
   carrying `deprecationText`. A field required on insert that a
   writing manifest does not send is a warning, `INSERT_REJECTED`, as the generator warns when it
   generates such a client, and so is a `filter` field outside the IR's `query` projection,
-  `FILTER_NOT_INDEXED`. `checkContractManifests` validates the IR once for a batch. Exit 1 on
-  any error.
+  `FILTER_NOT_INDEXED`. A function in the manifest's `functions` that no profile in the IR
+  declares is an error, `FUNCTION_MISSING` (with `function` in place of a table). It does not ask
+  whether the declaring profile covers only tables the build selects. `checkContractManifests`
+  validates the IR once for a batch. Exit 1 on any error.
 - **`schema check <from-ir> <to-ir> --against <source> [--json]`**
   (`checkSchemaAgainstContracts`) runs `diffSchemaIR(from, to)` once and judges each change
   against each live contract's manifest, so no per-contract IR is rebuilt and a selection that no
@@ -544,6 +608,12 @@ Two CLI commands turn manifests into CI gates (`utils/client/contractCheck.js`,
   - An `indexChanged` that drops a top-level index stays `safe`, and adds a report-level
     `FILTER_NOT_INDEXED` warning (`filterWarnings`) for the live contracts whose `filter` holds
     the field.
+  - **Functions.** A function some profile declares in `from` and none declares in `to` is a
+    `functionRemoved` change (`function`, the `profiles` that declared it, `breaks: ['call']`, no
+    `database` or `table`), breaking for the live contracts whose `functions` hold it. Its message
+    says whether each profile was removed, no longer declares it, or is left out of `to` for an
+    error, such as a read of a removed attribute. A function that moves to another profile is still
+    declared. A change to a function's reads is the server's and breaks no build.
   - A change's status is the worst over the live contracts; its `liveDevices` sums the contracts
     at that status (null when the source has no counts) and `builds` lists their builds.
 - **Sources** (`loadContracts`): a directory (recursive, following symbolic links once each;
@@ -699,5 +769,6 @@ JavaScript + JSDoc convention stands.
 ## Not in scope (follow-ups)
 
 - Porting the TS/JSDoc emitters onto the IR.
-- Typed query builders (#7/#12), relation navigation, blob references, invocable functions in the
-  IR (#18), the gateway's IR endpoint and hello negotiation (#10/#16).
+- Typed query builders (#7/#12), relation navigation, blob references, function sources and typed
+  call stubs (the IR records only a profile's function names and reads), the gateway's IR endpoint
+  and hello negotiation (#10/#16).

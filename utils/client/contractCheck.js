@@ -17,6 +17,7 @@ const DIRECT_REFERENCE =
  * @property {string} [table]
  * @property {string} [type] the nested type, for a finding inside one
  * @property {string} [attribute]
+ * @property {string} [function] the sync profile function, for a finding about one
  * @property {string} message
  *
  * @typedef {Object} ContractCheck
@@ -29,9 +30,9 @@ const DIRECT_REFERENCE =
 /**
  * Checks a client's contract manifest against a schema IR: whether the schema still serves every
  * table and field the client selects, with the type and optionality the client was generated
- * with, and still accepts the writes the client can send. A selected field past its sunset date,
- * or whose sunset is not `YYYY-MM-DD`, is an error; a deprecated one is a warning that carries the
- * reason and sunset date.
+ * with, and still accepts the writes the client can send, and whether a sync profile still declares
+ * every function the client calls. A selected field past its sunset date, or whose sunset is not
+ * `YYYY-MM-DD`, is an error; a deprecated one is a warning that carries the reason and sunset date.
  * @param {ContractManifest} manifest a manifest that passed `assertContractManifest`
  * @param {SchemaIR} ir the schema the client will meet
  * @param {{ date?: string }} [options] the day, `YYYY-MM-DD`, to judge sunset dates against;
@@ -202,6 +203,17 @@ function checkValidated(manifest, ir, date) {
 			compareField(field, attribute.type, attribute.nullable, name, where, report);
 			checkDeprecation(where, name, attribute.deprecated);
 		}
+	}
+
+	const declared = new Set(
+		ir.profiles.flatMap((profile) => (profile.functions ?? []).map((entry) => entry.name)),
+	);
+	for (const name of manifest.functions ?? []) {
+		if (declared.has(name)) continue;
+		report('error', 'FUNCTION_MISSING', {
+			function: name,
+			message: `function ${name} is not declared by any sync profile in the schema, and this client calls it`,
+		});
 	}
 
 	const errors = findings.filter((finding) => finding.level === 'error');

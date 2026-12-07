@@ -278,6 +278,8 @@ export function assertSchemaIR(ir) {
 			listed.add(key);
 			checkScope(fail, `${at}.scope`, entry.scope, table);
 		});
+		if (profile.functions !== undefined)
+			checkFunctions(fail, `${path}.functions`, profile, tablesByKey);
 	});
 
 	const objectTypes = new Map(root.types.map((/** @type {any} */ type) => [type.name, type]));
@@ -362,6 +364,47 @@ function checkScope(fail, path, scope, table) {
 		if (!valid) {
 			fail(at, 'expected an equals condition on a literal, claim or user field, or an in list');
 		}
+	});
+}
+
+/**
+ * The shapes `normalizeSyncProfiles` produces for a profile's functions: each reads attributes of
+ * the profile's own tables, or attributes a narrowed table omits, since the server owns the reads.
+ * @param {(path: string, problem: string) => never} fail
+ * @param {string} path
+ * @param {any} profile a profile whose tables were checked
+ * @param {Map<string, any>} tablesByKey
+ */
+function checkFunctions(fail, path, profile, tablesByKey) {
+	if (!Array.isArray(profile.functions) || profile.functions.length === 0)
+		fail(path, 'expected a non-empty array, or no functions member');
+	const synced = new Set(
+		profile.tables.map((/** @type {any} */ entry) => `${entry.database}\u0000${entry.table}`),
+	);
+	const names = new Set();
+	profile.functions.forEach((/** @type {any} */ entry, /** @type {number} */ index) => {
+		const at = `${path}[${index}]`;
+		if (!isObject(entry) || typeof entry.name !== 'string' || !IDENTIFIER.test(entry.name))
+			fail(at, 'expected a function named by an identifier');
+		if (names.has(entry.name)) fail(at, `function "${entry.name}" is listed twice`);
+		names.add(entry.name);
+		if (!Array.isArray(entry.reads)) fail(`${at}.reads`, 'expected an array');
+		const read = new Set();
+		entry.reads.forEach((/** @type {any} */ reads, /** @type {number} */ readIndex) => {
+			const readAt = `${at}.reads[${readIndex}]`;
+			const key = isObject(reads) ? `${reads.database}\u0000${reads.table}` : '';
+			if (!synced.has(key)) fail(readAt, "does not reference one of the profile's tables");
+			if (read.has(key)) fail(readAt, 'reads a table twice');
+			read.add(key);
+			const table = tablesByKey.get(key);
+			const known = new Set([
+				...table.attributes.map((/** @type {any} */ attribute) => attribute.name),
+				...(table.omitted ?? []).map((/** @type {any} */ attribute) => attribute.name),
+			]);
+			if (!Array.isArray(reads.attributes) || reads.attributes.length === 0)
+				fail(`${readAt}.attributes`, 'expected at least one attribute');
+			checkNames(fail, `${readAt}.attributes`, reads.attributes, known);
+		});
 	});
 }
 

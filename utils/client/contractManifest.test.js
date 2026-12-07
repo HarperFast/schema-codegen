@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
 	coverageTables,
 	coverageTypes,
+	functionProfiles,
 	spikeProfiles,
 	spikeTables,
 } from '../../test/fixtures/clientSchema.js';
 import { buildSchemaIR } from './buildSchemaIR.js';
+import { hashCanonical } from './canonicalHash.js';
 import { applyClientContract } from './clientContract.js';
 import {
 	assertContractManifest,
@@ -24,7 +26,7 @@ import { GENERATOR } from './generator.js';
 function manifestOf(contract, options = {}) {
 	const ir = buildSchemaIR({
 		tables: options.tables ?? spikeTables(),
-		syncProfiles: spikeProfiles(),
+		syncProfiles: functionProfiles(),
 		generator: options.generator ?? '@harperfast/schema-codegen@test',
 	});
 	const client = applyClientContract(ir, contract, { build: options.build });
@@ -33,6 +35,7 @@ function manifestOf(contract, options = {}) {
 		app: client.app,
 		build: client.build,
 		schemaHash: client.schemaHash,
+		functions: client.functions,
 	});
 }
 
@@ -58,6 +61,7 @@ describe('buildContractManifest', () => {
 			irVersion: 1,
 			schemaHash: buildSchemaIR({ tables: spikeTables(), syncProfiles: spikeProfiles() })
 				.schemaHash,
+			functions: [],
 		});
 		expect(manifest.tables.map((table) => table.name)).toEqual(['Order', 'Product']);
 		const [order, product] = manifest.tables;
@@ -180,6 +184,49 @@ describe('manifest hash', () => {
 	});
 });
 
+describe('manifest functions', () => {
+	const calling = (/** @type {string[]} */ functions) => manifestOf({ ...narrow, functions });
+
+	it('lists the functions the client calls, sorted, without their reads', () => {
+		const manifest = calling(['spendSummary', 'priceBand', 'ping']);
+		expect(manifest.functions).toEqual(['ping', 'priceBand', 'spendSummary']);
+		expect(JSON.stringify(manifest)).not.toContain('"reads"');
+		expect(hashContractManifest(JSON.parse(serializeContractManifest(manifest)))).toBe(
+			manifest.hash,
+		);
+	});
+
+	it('changes the hash when the list changes, whatever its order', () => {
+		const none = manifestOf(narrow).hash;
+		const one = calling(['spendSummary']).hash;
+		const two = calling(['spendSummary', 'ping']).hash;
+		expect(new Set([none, one, two]).size).toBe(3);
+		expect(calling(['ping', 'spendSummary']).hash).toBe(two);
+		expect(calling(['spendSummary', 'ping', 'ping']).hash).toBe(two);
+	});
+
+	it('hashes a manifest that calls no functions as 2.3.0 did, so existing builds keep their contracts', () => {
+		const manifest = manifestOf(narrow);
+		expect(manifest.functions).toEqual([]);
+		const { manifestVersion, irVersion, tables, types } = manifest;
+		expect(manifest.hash).toBe(hashCanonical({ manifestVersion, irVersion, tables, types }));
+		// The hashes 2.3.0 computed for these selections of the fixture schema.
+		expect(manifest.hash).toBe('43b772c0d94e028d0b5577fccb1dd95f312ac5245dd00ef7449edf9aebf118d0');
+		expect(manifestOf(undefined).hash).toBe(
+			'313de704e99649b5d4effcfeacf92d1054ccb847de17157566b39f8a3944f9f5',
+		);
+		// A manifest written before functions were listed has no member at all.
+		const { functions: _, ...older } = manifest;
+		expect(hashContractManifest(older)).toBe(manifest.hash);
+	});
+
+	it('records the codegen that wrote the manifest, not the one that wrote the IR', () => {
+		expect(manifestOf(narrow, { generator: '@harperfast/schema-codegen@2.1.0' }).generator).toBe(
+			GENERATOR,
+		);
+	});
+});
+
 describe('assertContractManifest', () => {
 	/** @param {any} type a field's type */
 	const withType = (type) => {
@@ -224,6 +271,20 @@ describe('assertContractManifest', () => {
 				'm',
 			),
 		).toThrow(`${at}: expected elementNullable to be a boolean`);
+	});
+
+	it('accepts a manifest without functions, and refuses malformed ones', () => {
+		const { functions: _, ...older } = manifestOf(narrow);
+		expect(() => assertContractManifest(older, 'm')).not.toThrow();
+		const manifest = manifestOf({ ...narrow, functions: ['ping'] });
+		for (const functions of ['ping', [1], ['spend-summary'], null]) {
+			expect(() => assertContractManifest({ ...manifest, functions }, 'm')).toThrow(
+				'Invalid contract manifest m at $.functions: expected an array of function names',
+			);
+		}
+		expect(() => assertContractManifest({ ...manifest, functions: ['ping', 'ping'] }, 'm')).toThrow(
+			'Invalid contract manifest m at $.functions: lists a function twice',
+		);
 	});
 
 	it('refuses a field that is written but not read', () => {

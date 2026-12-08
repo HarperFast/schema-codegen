@@ -1,6 +1,6 @@
 {
 	"name": "@harperfast/schema-codegen",
-	"version": "2.3.0",
+	"version": "2.4.0",
 	"description": "Generate useful types from your Harper database schemas",
 	"keywords": [],
 	"homepage": "https://github.com/harperfast",

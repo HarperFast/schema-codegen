@@ -83,7 +83,8 @@
  * @typedef {{ attribute: string, operator: 'equals', source: 'literal', value: string | number | boolean }
  *   | { attribute: string, operator: 'in', source: 'literal', value: (string | number | boolean)[] }
  *   | { attribute: string, operator: 'equals', source: 'claim', claim: string }
- *   | { attribute: string, operator: 'equals', source: 'user', field: string }} IRScopeCondition
+ *   | { attribute: string, operator: 'equals', source: 'user', field: string }
+ *   | { attribute: string, operator: 'equals', source: 'param', param: string }} IRScopeCondition
  *
  * @typedef {{ type: 'all' } | { type: 'match', conditions: IRScopeCondition[] }} IRScope
  *

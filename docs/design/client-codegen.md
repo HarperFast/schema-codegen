@@ -339,6 +339,10 @@ profiles:
     scope:
       customerId: $token.sub # claim reference; $user.<field> for the user record
     tables: [Order]
+  orders-by-status:
+    scope:
+      status: $param.status # a value the client chooses when it connects
+    tables: [Order]
   bench-seg10:
     tables:
       BenchItem: # map form: per-table database/scope override
@@ -346,9 +350,22 @@ profiles:
 ```
 
 Scope values: a scalar is a literal equality; a string starting with `$token.`/`$user.` is a
-claim/user reference (`$$` escapes a literal `$`); a list of scalars is literal membership; any
-other `$` reference, empty list or object is invalid. Normalized to per-table `{type: 'all'}` or
-`{type: 'match', conditions: [...]}`.
+claim/user reference, and one starting with `$param.` is a value the client chooses when it connects
+(`$$` escapes a literal `$`); a list of scalars is literal membership; any other `$` reference, a
+reference inside a list, an empty list or an object is invalid. Normalized to per-table
+`{type: 'all'}` or `{type: 'match', conditions: [...]}`; a client-chosen value becomes
+`{ attribute, operator: 'equals', source: 'param', param: '<name>' }`.
+
+A parameter's name is an identifier that is not one of `Object.prototype`'s standard members
+(`isScopeParamName`), so a server that reads the client's parameters by name never reaches
+`__proto__` or `constructor`; `assertSchemaIR` applies the same rule to an imported IR. The list is
+fixed rather than read from the running `Object.prototype`, so an IR is valid on every host alike
+(`--disable-proto=delete` removes `__proto__` from it). It cannot cover names a server's own runtime
+adds, so a server still reads parameters as own properties. The client picks the value, so a parameter
+narrows what a device syncs rather than what it may see. Parameters do not bump `irVersion`: like
+any scope they enter only the profile's definition hash (`profiles[].hash`), never `schemaHash`, so
+every existing IR keeps its hashes, and a generator that predates them refuses an IR carrying one,
+because its `assertSchemaIR` does not know the source.
 
 **Functions.** A profile may declare the functions it ships to clients, and what each reads:
 

@@ -223,3 +223,19 @@ describe('emitKotlinModule', () => {
 		);
 	});
 });
+
+describe('emitKotlinModule sync scopes', () => {
+	it('emits the same files whatever a profile scopes by, a client-chosen value included', () => {
+		const scopedBy = (/** @type {unknown} */ customerId) =>
+			emitKotlinModule(
+				buildSchemaIR({
+					tables: spikeTables(),
+					syncProfiles: { profiles: { p: { scope: { customerId }, tables: ['Order'] } } },
+					generator: '@harperfast/schema-codegen@test',
+				}),
+				{ packageName: 'dev.harper.in.models' },
+			);
+		expect(scopedBy('$param.customer')).toEqual(scopedBy('$user.username'));
+		expect(scopedBy('$param.customer')).toEqual(scopedBy(['a', 'b']));
+	});
+});

@@ -287,11 +287,21 @@ profiles:
       Store:
         database: retail
         scope: { region: [us-east, us-west] } # literal values; a list means "any of"
+  orders-by-status:
+    scope:
+      status: $param.status # a value the client chooses when it connects
+    tables: [Order]
 ```
 
 Profiles fail closed: a profile with any error — an unknown table or attribute, a mistyped key, an
 invalid value — is left out entirely and reported, so a typo can never widen a scope to every row.
 Scoping by an attribute without `@indexed` works but logs a warning.
+
+A `$param.<name>` scope takes its value from the client when it connects, such as the order
+status a screen lists. Its name is an identifier, and never one every object already has, such as
+`__proto__` or `constructor`. The client picks the value, so a parameter narrows what a device
+syncs but does not limit what it may see: pair it with a `$token` or `$user` condition when the
+rows are private.
 
 A profile can also declare the functions it ships to clients, with the fields each one reads. Only
 the declaration lives in `sync.yaml`; the function's source does not:

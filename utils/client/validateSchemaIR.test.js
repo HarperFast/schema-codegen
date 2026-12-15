@@ -152,6 +152,20 @@ describe('assertSchemaIR', () => {
 			(ir) => (ir.profiles[0].tables[0].scope.conditions[0].field = ''),
 			/expected an equals condition/,
 		],
+		...['', 'customer-id', '__proto__', 'constructor', undefined].map(
+			(param) =>
+				/** @type {[string, (ir: any) => void, RegExp]} */ ([
+					`a client parameter named ${JSON.stringify(param)}`,
+					(ir) =>
+						(ir.profiles[0].tables[0].scope.conditions[0] = {
+							attribute: 'customerId',
+							operator: 'equals',
+							source: 'param',
+							param,
+						}),
+					/expected an equals condition/,
+				]),
+		),
 		[
 			'a fractional retention',
 			(ir) => (ir.profiles[0].retentionMs = 1.5),

@@ -4,7 +4,12 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { coverageTables, coverageTypes, spikeTables } from '../../test/fixtures/clientSchema.js';
 import { buildSchemaIR } from './buildSchemaIR.js';
-import { loadSyncProfilesFile, normalizeSyncProfiles, parseDuration } from './syncProfiles.js';
+import {
+	isScopeParamName,
+	loadSyncProfilesFile,
+	normalizeSyncProfiles,
+	parseDuration,
+} from './syncProfiles.js';
 
 const { tables } = buildSchemaIR({
 	tables: [...spikeTables(), ...coverageTables()],
@@ -150,6 +155,44 @@ describe('normalizeSyncProfiles', () => {
 		});
 	});
 
+	it('normalizes $param.<name> to a value the client chooses', () => {
+		const { profiles, diagnostics } = normalize({
+			profiles: { p: { scope: { customerId: '$param.customer_1' }, tables: ['Order'] } },
+		});
+		expect(diagnostics).toEqual([]);
+		expect(profiles[0].tables[0].scope).toEqual({
+			type: 'match',
+			conditions: [
+				{ attribute: 'customerId', operator: 'equals', source: 'param', param: 'customer_1' },
+			],
+		});
+	});
+
+	it.each([
+		['$param.', 'is not a $token.<claim>, $user.<field> or $param.<name> reference'],
+		['$param.customer-id', 'names a parameter that is not an identifier'],
+		['$param.1st', 'names a parameter that is not an identifier'],
+		['$param.a.b', 'names a parameter that is not an identifier'],
+		['$param.__proto__', 'names a parameter every object already has'],
+		['$param.constructor', 'names a parameter every object already has'],
+		['$param.toString', 'names a parameter every object already has'],
+	])('drops a profile scoped by %s', (reference, problem) => {
+		const { profiles, diagnostics } = normalize({
+			profiles: { p: { scope: { customerId: reference }, tables: ['Order'] } },
+		});
+		expect(profiles).toEqual([]);
+		expect(diagnostics).toEqual([
+			expect.objectContaining({
+				level: 'error',
+				code: 'SCOPE_VALUE_INVALID',
+				profile: 'p',
+				table: 'Order',
+				attribute: 'customerId',
+				message: expect.stringContaining(problem),
+			}),
+		]);
+	});
+
 	it('warns, but keeps the profile, when a scope attribute is not indexed', () => {
 		const { profiles, diagnostics } = normalize({
 			profiles: { p: { scope: { amount: 1 }, tables: ['Order'] } },
@@ -199,6 +242,11 @@ describe('normalizeSyncProfiles', () => {
 		[
 			'a reference inside a list',
 			{ scope: { customerId: ['$token.sub'] }, tables: ['Order'] },
+			'SCOPE_VALUE_INVALID',
+		],
+		[
+			'a client parameter inside a list',
+			{ scope: { customerId: ['$param.customer'] }, tables: ['Order'] },
 			'SCOPE_VALUE_INVALID',
 		],
 		[
@@ -253,6 +301,38 @@ describe('normalizeSyncProfiles', () => {
 		expect(diagnostics).toContainEqual(
 			expect.objectContaining({ code: 'PROFILE_TABLE_DUPLICATE' }),
 		);
+	});
+});
+
+describe('isScopeParamName', () => {
+	it('accepts identifiers', () => {
+		for (const name of ['customer', 'customerId', '_x', 'a1', 'proto']) {
+			expect(isScopeParamName(name)).toBe(true);
+		}
+	});
+
+	it('refuses every name a plain object inherits, whatever the runtime', () => {
+		for (const name of [...Object.getOwnPropertyNames(Object.prototype), '__proto__']) {
+			expect(isScopeParamName(name)).toBe(false);
+		}
+	});
+
+	it('refuses non-identifiers and names every object inherits', () => {
+		for (const name of [
+			'',
+			'a-b',
+			'1a',
+			'a.b',
+			'__proto__',
+			'constructor',
+			'hasOwnProperty',
+			'toString',
+			'valueOf',
+			42,
+			undefined,
+		]) {
+			expect(isScopeParamName(name)).toBe(false);
+		}
 	});
 });
 

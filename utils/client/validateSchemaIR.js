@@ -3,6 +3,7 @@ import { canonicalJSON } from './canonicalHash.js';
 import { hashContracts, hashProfile } from './contractHash.js';
 import { IR_VERSION, SCALAR_TYPES } from './irConstants.js';
 import { RESERVED_TYPE_NAMES } from './naming.js';
+import { isScopeParamName } from './syncProfiles.js';
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const HASH = /^[0-9a-f]{64}$/;
@@ -360,9 +361,13 @@ function checkScope(fail, path, scope, table) {
 				: condition.operator === 'equals' &&
 					((condition.source === 'literal' && isLiteral(condition.value)) ||
 						(condition.source === 'claim' && isName(condition.claim)) ||
-						(condition.source === 'user' && isName(condition.field)));
+						(condition.source === 'user' && isName(condition.field)) ||
+						(condition.source === 'param' && isScopeParamName(condition.param)));
 		if (!valid) {
-			fail(at, 'expected an equals condition on a literal, claim or user field, or an in list');
+			fail(
+				at,
+				'expected an equals condition on a literal, claim, user field or client parameter, or an in list',
+			);
 		}
 	});
 }

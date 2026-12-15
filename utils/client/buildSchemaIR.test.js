@@ -599,6 +599,27 @@ describe('buildSchemaIR', () => {
 			expect(after.hash).not.toBe(before.hash);
 			expect(after.schemaHash).toBe(before.schemaHash);
 		});
+
+		it('versions a client-chosen scope value like any other scope', () => {
+			const scopedBy = (/** @type {unknown} */ customerId) =>
+				build([...spikeTables()], {
+					syncProfiles: { profiles: { p: { scope: { customerId }, tables: ['Order'] } } },
+				}).profiles[0];
+			const literal = scopedBy('customer');
+			const user = scopedBy('$user.customer');
+			const param = scopedBy('$param.customer');
+			const renamed = scopedBy('$param.account');
+			expect(param.tables[0].scope).toEqual({
+				type: 'match',
+				conditions: [
+					{ attribute: 'customerId', operator: 'equals', source: 'param', param: 'customer' },
+				],
+			});
+			expect(new Set([literal, user, param, renamed].map((profile) => profile.hash)).size).toBe(4);
+			expect(
+				new Set([literal, user, param, renamed].map((profile) => profile.schemaHash)).size,
+			).toBe(1);
+		});
 	});
 });
 

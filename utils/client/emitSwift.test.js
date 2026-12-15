@@ -269,3 +269,18 @@ describe('emitSwiftPackage', () => {
 		);
 	});
 });
+
+describe('emitSwiftPackage sync scopes', () => {
+	it('emits the same files whatever a profile scopes by, a client-chosen value included', () => {
+		const scopedBy = (/** @type {unknown} */ customerId) =>
+			emitSwiftPackage(
+				buildSchemaIR({
+					tables: spikeTables(),
+					syncProfiles: { profiles: { p: { scope: { customerId }, tables: ['Order'] } } },
+					generator: '@harperfast/schema-codegen@test',
+				}),
+			);
+		expect(scopedBy('$param.customer')).toEqual(scopedBy('$user.username'));
+		expect(scopedBy('$param.customer')).toEqual(scopedBy(['a', 'b']));
+	});
+});

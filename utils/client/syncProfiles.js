@@ -16,6 +16,33 @@ const TABLE_KEYS = new Set(['database', 'scope']);
 const FUNCTION_KEYS = new Set(['reads']);
 /** A function's name: an identifier, so every client can call it as written. */
 export const FUNCTION_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** `Object.prototype`'s standard members, fixed so a hardened runtime cannot let one through. */
+const INHERITED_NAMES = new Set([
+	'__defineGetter__',
+	'__defineSetter__',
+	'__lookupGetter__',
+	'__lookupSetter__',
+	'__proto__',
+	'constructor',
+	'hasOwnProperty',
+	'isPrototypeOf',
+	'propertyIsEnumerable',
+	'toLocaleString',
+	'toString',
+	'valueOf',
+]);
+
+/**
+ * Inherited names are refused so a server reading the client's parameters by name never reaches
+ * `Object.prototype`.
+ * @param {unknown} name
+ * @returns {boolean}
+ */
+export function isScopeParamName(name) {
+	return typeof name === 'string' && FUNCTION_NAME.test(name) && !INHERITED_NAMES.has(name);
+}
+
 const DURATION_UNITS = /** @type {Record<string, number>} */ ({
 	ms: 1,
 	s: 1000,
@@ -476,11 +503,16 @@ function normalizeCondition(attribute, value) {
 		return { attribute, operator: 'in', source: 'literal', value: values };
 	}
 	if (typeof value === 'string' && value.startsWith('$') && !value.startsWith('$$')) {
-		const reference = /^\$(token|user)\.(.+)$/.exec(value);
-		if (!reference) return `"${value}" is not a $token.<claim> or $user.<field> reference`;
-		return reference[1] === 'token'
-			? { attribute, operator: 'equals', source: 'claim', claim: reference[2] }
-			: { attribute, operator: 'equals', source: 'user', field: reference[2] };
+		const reference = /^\$(token|user|param)\.(.+)$/.exec(value);
+		if (!reference)
+			return `"${value}" is not a $token.<claim>, $user.<field> or $param.<name> reference`;
+		const [, source, name] = reference;
+		if (source === 'token') return { attribute, operator: 'equals', source: 'claim', claim: name };
+		if (source === 'user') return { attribute, operator: 'equals', source: 'user', field: name };
+		if (!FUNCTION_NAME.test(name)) return `"${value}" names a parameter that is not an identifier`;
+		if (!isScopeParamName(name))
+			return `"${value}" names a parameter every object already has, such as __proto__`;
+		return { attribute, operator: 'equals', source: 'param', param: name };
 	}
 	const literal = literalOf(value);
 	if (typeof literal === 'object') return literal.error;

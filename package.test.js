@@ -5,12 +5,14 @@ import { describe, expect, it } from 'vitest';
 describe('published package', () => {
 	it('ships the entry points, the client generator and its runtime sources, and no tests', () => {
 		const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-		const [pack] = JSON.parse(
+		const packed = JSON.parse(
 			execFileSync(npm, ['pack', '--dry-run', '--json', '--ignore-scripts'], {
 				encoding: 'utf8',
 				shell: process.platform === 'win32',
 			}),
 		);
+		// npm 12 (pulled into node_modules/.bin by @semantic-release/npm 14) keys the result by package name
+		const pack = Array.isArray(packed) ? packed[0] : Object.values(packed)[0];
 		const files = pack.files.map((/** @type {{ path: string }} */ file) =>
 			file.path.replace(/\\/g, '/'),
 		);

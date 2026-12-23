@@ -20,6 +20,9 @@ const ROOT_BUILD_DIRECTORIES = new Set(['build', 'node_modules']);
  * @property {string} [schemaIR] the IR JSON file
  * @property {string} [swift] the Swift package directory
  * @property {string} [swiftModule]
+ * @property {string} [swiftRuntime] the module to import the runtime types from, instead of
+ *   generating them into the package
+ * @property {string} [swiftRuntimePackage] the path or URL of the package that vends it
  * @property {string} [kotlin] the Kotlin module directory
  * @property {string} [kotlinPackage]
  * @property {string} [contract] the client contract file (`harper-contract.yaml`)
@@ -33,6 +36,34 @@ const ROOT_BUILD_DIRECTORIES = new Set(['build', 'node_modules']);
  * @property {'swift' | 'kotlin' | 'ir'} target
  * @property {boolean} [manifest] the contract manifest: never written over a file it did not generate
  */
+
+/**
+ * @param {ClientOutputOptions} options
+ * @returns {import('./emitSwift.js').SwiftRuntime | undefined}
+ */
+function swiftRuntimeOf({ swiftRuntime, swiftRuntimePackage }) {
+	if (swiftRuntime == null && swiftRuntimePackage == null) return undefined;
+	if (swiftRuntime == null) {
+		throw new Error('swiftRuntimePackage needs swiftRuntime: the module to import from it');
+	}
+	if (swiftRuntimePackage == null) {
+		throw new Error('swiftRuntime needs swiftRuntimePackage: the path or URL of its package');
+	}
+	return { module: swiftRuntime, package: swiftRuntimePackage };
+}
+
+/**
+ * What a package generated before `swiftRuntime` was set still needs from its owner.
+ * @param {ClientOutputOptions} options
+ * @returns {string[]}
+ */
+export function swiftRuntimeWarnings({ baseDirectory = '', swift, swiftRuntime }) {
+	if (!swift || swiftRuntime == null) return [];
+	const manifest = path.resolve(baseDirectory, swift, 'Package.swift');
+	return fs.readFileSync(manifest, 'utf8').includes(`"${swiftRuntime}"`)
+		? []
+		: [`${manifest} does not depend on "${swiftRuntime}", which the generated models import`];
+}
 
 /**
  * @param {SchemaIR} ir
@@ -54,6 +85,7 @@ export function serializeSchemaIR(ir) {
  */
 export function renderClientOutputs(ir, options, client = applyClientContract(ir, undefined)) {
 	const base = options.baseDirectory ?? '';
+	const runtime = swiftRuntimeOf(options);
 	const contract = {
 		app: client.app,
 		build: client.build,
@@ -64,7 +96,11 @@ export function renderClientOutputs(ir, options, client = applyClientContract(ir
 	const outputs = [];
 	if (options.swift) {
 		const directory = path.resolve(base, options.swift);
-		for (const file of emitSwiftPackage(client.ir, { module: options.swiftModule, contract })) {
+		for (const file of emitSwiftPackage(client.ir, {
+			module: options.swiftModule,
+			runtime,
+			contract,
+		})) {
 			outputs.push({
 				path: path.join(directory, ...file.path.split('/')),
 				content: file.content,
@@ -206,6 +242,23 @@ export function findStaleGeneratedFiles(directory, outputs) {
 	};
 	walk(directory, 0);
 	return stale.sort();
+}
+
+/**
+ * @param {string} filePath from `findStaleGeneratedFiles`
+ * @param {ClientOutputOptions} options
+ * @param {string} [shown] the path to put in the message
+ * @returns {string}
+ */
+export function staleFileMessage(filePath, options, shown = filePath) {
+	const { baseDirectory = '', swift, swiftModule = 'HarperModels', swiftRuntime } = options;
+	const shadowsRuntime =
+		swift &&
+		swiftRuntime != null &&
+		filePath === path.resolve(baseDirectory, swift, 'Sources', swiftModule, 'HarperRuntime.swift');
+	return shadowsRuntime
+		? `${shown} is no longer generated; delete it, or the models use its types instead of ${swiftRuntime}'s`
+		: `${shown} was generated for a different module or package and is no longer updated`;
 }
 
 /**

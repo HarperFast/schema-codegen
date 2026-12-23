@@ -10,6 +10,8 @@ import {
 	findStaleGeneratedFiles,
 	publishClientOutputs,
 	renderClientOutputs,
+	staleFileMessage,
+	swiftRuntimeWarnings,
 } from './clientOutputs.js';
 import { diffSchemaIR } from './diffSchemaIR.js';
 import { GENERATOR } from './generator.js';
@@ -106,12 +108,13 @@ export async function regenerateClient(tables, options) {
 			`@harperfast/schema-codegen: ${swiftManifest} does not declare the "${module}" target the models are generated into`,
 		);
 	}
+	for (const warning of swiftRuntimeWarnings(options)) {
+		logger?.warn?.(`@harperfast/schema-codegen: ${warning}`);
+	}
 	for (const directory of [options.swift, options.kotlin]) {
 		if (!directory) continue;
 		for (const stale of findStaleGeneratedFiles(path.resolve(base, directory), outputs)) {
-			logger?.warn?.(
-				`@harperfast/schema-codegen: ${stale} was generated for a different module or package and is no longer updated`,
-			);
+			logger?.warn?.(`@harperfast/schema-codegen: ${staleFileMessage(stale, options)}`);
 		}
 	}
 	return ir;

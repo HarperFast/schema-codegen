@@ -141,6 +141,30 @@ describe('regenerateClient', () => {
 		);
 	});
 
+	it('warns when a package that moves to a shared runtime does not depend on it, and about its old copy', async () => {
+		await regenerateClient(spikeTables(), options({ syncProfiles: undefined }));
+		const shared = options({
+			syncProfiles: undefined,
+			swiftRuntime: 'SharedRuntime',
+			swiftRuntimePackage: '../shared-runtime',
+		});
+		await regenerateClient(spikeTables(), shared);
+		expect(warnings()).toContainEqual(
+			expect.stringContaining(
+				'does not depend on "SharedRuntime", which the generated models import',
+			),
+		);
+		expect(warnings()).toContainEqual(
+			expect.stringMatching(/HarperRuntime\.swift is no longer generated/),
+		);
+
+		fs.rmSync(path.join(directory, 'ios'), { recursive: true });
+		await regenerateClient(spikeTables(), shared);
+		vi.clearAllMocks();
+		await regenerateClient(spikeTables(), shared);
+		expect(warnings().filter((message) => /SharedRuntime|HarperRuntime/.test(message))).toEqual([]);
+	});
+
 	it('writes nothing when an option is invalid', async () => {
 		await expect(
 			regenerateClient(

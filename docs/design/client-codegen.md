@@ -305,7 +305,8 @@ Per table (Swift `struct` / Kotlin `data class`), named `typeName`:
 Generated package layout — fixed file names, so a dropped table never leaves a stale file:
 
 - Swift: `<dir>/Package.swift` (written only if absent, then user-owned) and
-  `<dir>/Sources/<Module>/{HarperRuntime,HarperSchema,Models}.swift`.
+  `<dir>/Sources/<Module>/{HarperRuntime,HarperSchema,Models}.swift`; no `HarperRuntime.swift` with
+  `swiftRuntime`.
 - Kotlin: `<dir>/build.gradle.kts` (written only if absent) and
   `<dir>/src/main/kotlin/<package path>/{HarperRuntime,HarperSchema,Models}.kt`.
 
@@ -316,8 +317,11 @@ that does not name the current module is reported too.
 
 `HarperRuntime` holds the support types (`HarperValue`, `HarperRow`, `HarperRecord`,
 `HarperBigInt`, `HarperBox`, `HarperTableSchema`, `HarperColumn`, `HarperSyncProfile`,
-decoding/encoding errors and helpers). It lives in the generated package until the iOS/Android
-SDKs (#12/#13) exist; the SDK then ships it and the emitter imports it instead. `HarperSchema`
+decoding/encoding errors and helpers). It lives in the generated package unless `swiftRuntime` names
+a module that has it: a library shared by several apps can only take models whose runtime types it
+can name, so it owns them and the emitter imports it. That module must match the generator's own
+runtime file. A copy left in the generated package would shadow the module's types without an
+error in the models, so generation reports it. `HarperSchema`
 holds `irVersion`, the schema hash, all table descriptors (columns with affinity, PK, indexed,
 read-only, computed expression), and the valid sync profiles (name, direction, retention, tables,
 profile `schemaHash`) with one named constant per profile (`HarperSyncProfile.storefront`).
@@ -708,6 +712,8 @@ Component options (dev mode, flat like the existing `schemaTypes`/`jsdoc`):
   contract: harper-contract.yaml # optional; narrows the packages
   swift: ios/HarperModels
   swiftModule: HarperModels # default HarperModels
+  swiftRuntime: SharedRuntime # optional; import the runtime types from this module
+  swiftRuntimePackage: ../SharedRuntime # its package: a path, or a git URL ending in @<version>
   kotlin: android/harper-models
   kotlinPackage: com.example.harper # default harper.models
 ```
@@ -735,8 +741,9 @@ Component options (dev mode, flat like the existing `schemaTypes`/`jsdoc`):
   unchanged. The fields derived from the contract (`readOnly`, the projections, column
   affinities) must match what the builder derives, and type names may not be reserved, so an
   edited IR cannot emit a model that disagrees with its own hash.
-- `swiftModule` must be a Swift identifier and `kotlinPackage` dot-separated identifiers (keyword
-  segments are backtick-escaped in source), so neither can traverse out of the output directory.
+- `swiftModule` and `swiftRuntime` must be Swift identifiers and `kotlinPackage` dot-separated
+  identifiers (keyword segments are backtick-escaped in source), so none can traverse out of the
+  output directory.
   Every string emitted into source is escaped for the target language (Kotlin `$` included).
 
 CLI (`bin/schema-codegen.js`, `npx @harperfast/schema-codegen …`), working from an IR file so it

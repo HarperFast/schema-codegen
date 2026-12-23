@@ -5,6 +5,8 @@ import {
 	findStaleGeneratedFiles,
 	publishClientOutputs,
 	renderClientOutputs,
+	staleFileMessage,
+	swiftRuntimeWarnings,
 } from './clientOutputs.js';
 import { applyClientContract, loadClientContractFile } from './clientContract.js';
 import { assertISODate, checkContractManifests, todayUTC } from './contractCheck.js';
@@ -16,6 +18,7 @@ import { assertSchemaIR } from './validateSchemaIR.js';
 
 const USAGE = `Usage:
   schema-codegen generate-client --ir <file> [--swift <dir>] [--swift-module <name>]
+                                 [--swift-runtime <module> --swift-runtime-package <path|url@version>]
                                  [--kotlin <dir>] [--kotlin-package <name>]
                                  [--contract <harper-contract.yaml>] [--build <id>]
   schema-codegen diff <from-ir> <to-ir> [--json] [--fail-on read,write,storage]
@@ -92,6 +95,8 @@ async function generateClient(args, io) {
 			ir: { type: 'string' },
 			swift: { type: 'string' },
 			'swift-module': { type: 'string' },
+			'swift-runtime': { type: 'string' },
+			'swift-runtime-package': { type: 'string' },
 			kotlin: { type: 'string' },
 			'kotlin-package': { type: 'string' },
 			contract: { type: 'string' },
@@ -107,6 +112,8 @@ async function generateClient(args, io) {
 		baseDirectory: io.cwd,
 		swift: values.swift,
 		swiftModule: values['swift-module'],
+		swiftRuntime: values['swift-runtime'],
+		swiftRuntimePackage: values['swift-runtime-package'],
 		kotlin: values.kotlin,
 		kotlinPackage: values['kotlin-package'],
 	};
@@ -120,12 +127,11 @@ async function generateClient(args, io) {
 	for (const file of [...createdScaffolds, ...written])
 		io.stdout(`wrote ${path.relative(io.cwd, file)}\n`);
 	if (written.length + createdScaffolds.length === 0) io.stdout('generated files are up to date\n');
+	for (const warning of swiftRuntimeWarnings(options)) io.stderr(`warning: ${warning}\n`);
 	for (const directory of [options.swift, options.kotlin]) {
 		if (!directory) continue;
 		for (const stale of findStaleGeneratedFiles(path.resolve(io.cwd, directory), outputs)) {
-			io.stderr(
-				`warning: ${path.relative(io.cwd, stale)} was generated for a different module or package and is no longer updated\n`,
-			);
+			io.stderr(`warning: ${staleFileMessage(stale, options, path.relative(io.cwd, stale))}\n`);
 		}
 	}
 	return 0;

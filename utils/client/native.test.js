@@ -16,6 +16,7 @@ import { buildSchemaIR } from './buildSchemaIR.js';
 import { applyClientContract } from './clientContract.js';
 import { emitKotlinModule } from './emitKotlin.js';
 import { emitSwiftPackage } from './emitSwift.js';
+import { readRuntimeSource } from './emitSupport.js';
 
 /**
  * `auto` (default) runs each language when its toolchain is found; `require` fails when one is
@@ -151,6 +152,49 @@ describe.runIf(swift)('generated Swift', () => {
 		const output = spawnSync(binary, { encoding: 'utf8' });
 		expect(output.stdout + output.stderr).toMatch(/^PASS \d+\n$/);
 		expect(output.status).toBe(0);
+	}, 600_000);
+});
+
+describe.runIf(swift)('generated Swift with a shared runtime', () => {
+	it('builds as a package that uses the types of the package it depends on', () => {
+		const directory = path.join(workspace, 'swift-shared');
+		const [ownManifest] = emitSwiftPackage(ir, { module: 'SharedRuntime' });
+		write(
+			[
+				ownManifest,
+				{
+					path: 'Sources/SharedRuntime/HarperRuntime.swift',
+					content: readRuntimeSource('HarperRuntime.swift'),
+					scaffold: false,
+				},
+				{
+					path: 'Sources/SharedRuntime/Library.swift',
+					content:
+						'public func tableName<Record: HarperRecord>(_: Record.Type) -> String { Record.schema.name }\n',
+					scaffold: false,
+				},
+			],
+			path.join(directory, 'shared-runtime'),
+		);
+		const models = path.join(directory, 'models');
+		write(
+			[
+				...emitSwiftPackage(ir, {
+					runtime: { module: 'SharedRuntime', package: '../shared-runtime' },
+				}),
+				{
+					path: 'Sources/HarperModels/Probe.swift',
+					content: 'import SharedRuntime\n\npublic let probe = tableName(Order.self)\n',
+					scaffold: false,
+				},
+			],
+			models,
+		);
+		const built = spawnSync('xcrun', ['swift', 'build', '--package-path', models], {
+			encoding: 'utf8',
+		});
+		expect(built.status, built.stdout + built.stderr).toBe(0);
+		expect(built.stdout + built.stderr).not.toMatch(/warning:/);
 	}, 600_000);
 });
 

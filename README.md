@@ -120,15 +120,17 @@ Schema Codegen can also generate the typed models a mobile client works with: a 
 Kotlin module, built from a schema IR (a versioned JSON description of your tables, nested types and
 sync profiles). Turn it on with any of these options:
 
-| Option          | Default         | Description                                                                                                                                                                                             |
-| --------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `schemaIR`      | —               | Path to write the schema IR (`.json`). Set it whenever you generate `swift` or `kotlin`: it is the baseline that keeps generated type names stable and lets a regeneration warn about breaking changes. |
-| `swift`         | —               | Directory of the Swift package to generate.                                                                                                                                                             |
-| `swiftModule`   | `HarperModels`  | The Swift module (and target) name.                                                                                                                                                                     |
-| `kotlin`        | —               | Directory of the Kotlin module to generate.                                                                                                                                                             |
-| `kotlinPackage` | `harper.models` | The Kotlin package.                                                                                                                                                                                     |
-| `syncProfiles`  | —               | Path to a `sync.yaml` describing sync profiles; edits regenerate without a restart.                                                                                                                     |
-| `contract`      | —               | Path to a `harper-contract.yaml` that narrows the generated models to the fields the app uses (see [Client contracts](#client-contracts)); edits regenerate without a restart.                          |
+| Option                | Default         | Description                                                                                                                                                                                             |
+| --------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schemaIR`            | —               | Path to write the schema IR (`.json`). Set it whenever you generate `swift` or `kotlin`: it is the baseline that keeps generated type names stable and lets a regeneration warn about breaking changes. |
+| `swift`               | —               | Directory of the Swift package to generate.                                                                                                                                                             |
+| `swiftModule`         | `HarperModels`  | The Swift module (and target) name.                                                                                                                                                                     |
+| `swiftRuntime`        | —               | A Swift module that already has the runtime types. The generated models import it, and the package gets no copy of its own (see [Sharing the Swift runtime](#sharing-the-swift-runtime)).               |
+| `swiftRuntimePackage` | —               | Where that module's package is: a path from the generated package's directory, or a git URL and version (`https://…/runtime.git@1.2.0`). Needed with `swiftRuntime`.                                    |
+| `kotlin`              | —               | Directory of the Kotlin module to generate.                                                                                                                                                             |
+| `kotlinPackage`       | `harper.models` | The Kotlin package.                                                                                                                                                                                     |
+| `syncProfiles`        | —               | Path to a `sync.yaml` describing sync profiles; edits regenerate without a restart.                                                                                                                     |
+| `contract`            | —               | Path to a `harper-contract.yaml` that narrows the generated models to the fields the app uses (see [Client contracts](#client-contracts)); edits regenerate without a restart.                          |
 
 ```yaml
 '@harperfast/schema-codegen':
@@ -197,6 +199,31 @@ required (`Blob!`) makes client inserts into its table fail, and generation warn
 The generated Swift package needs Swift 5.9 (iOS 13, macOS 10.15); the Kotlin module targets the JVM
 and needs Android API 26 (or core library desugaring) for `java.time`. `Package.swift` and
 `build.gradle.kts` are created once and then left to you; the sources are regenerated.
+
+### Sharing the Swift runtime
+
+By default the Swift package includes its own copy of the runtime types the models are built on
+(`HarperRecord`, `HarperValue`, `HarperTableSchema`, …). A Swift library that takes your models can't
+use that copy, since every app generates its own module. If the library has the runtime types
+itself, point the models at it:
+
+```yaml
+'@harperfast/schema-codegen':
+  package: '@harperfast/schema-codegen'
+  swift: 'ios/HarperModels'
+  swiftRuntime: 'SharedRuntime' # the module to import
+  swiftRuntimePackage: '../SharedRuntime' # from ios/HarperModels; or 'https://…/runtime.git@1.2.0'
+```
+
+The generated sources then import `SharedRuntime`, `HarperRuntime.swift` isn't generated, and a new
+`Package.swift` depends on the package's product of the same name. The module must declare
+everything this version of schema-codegen's
+[`HarperRuntime.swift`](utils/client/runtime/HarperRuntime.swift) does, as `public`.
+
+`Package.swift` is created once, so `swiftRuntimePackage` only decides what it says then: to move to
+another version later, edit the file. If you turn this on for a package you have already generated,
+add the dependency to its `Package.swift` and delete its `HarperRuntime.swift`; generation warns
+about both.
 
 ### Client contracts
 

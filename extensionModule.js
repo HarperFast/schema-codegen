@@ -33,6 +33,8 @@ export async function handleApplication(scope) {
 		syncProfiles: /** @type {string | undefined} */ (option('syncProfiles')),
 		swift: /** @type {string | undefined} */ (option('swift')),
 		swiftModule: /** @type {string | undefined} */ (option('swiftModule')),
+		swiftRuntime: /** @type {string | undefined} */ (option('swiftRuntime')),
+		swiftRuntimePackage: /** @type {string | undefined} */ (option('swiftRuntimePackage')),
 		kotlin: /** @type {string | undefined} */ (option('kotlin')),
 		kotlinPackage: /** @type {string | undefined} */ (option('kotlinPackage')),
 		contract: /** @type {string | undefined} */ (option('contract')),

@@ -105,6 +105,29 @@ describe('schema-codegen CLI', () => {
 		expect(await run([])).toBe(2);
 	});
 
+	it('generates models that import a shared runtime, and says to delete the old copy', async () => {
+		writeIR('ir.json');
+		const generate = ['generate-client', '--ir', 'ir.json', '--swift', 'ios'];
+		expect(await run(generate)).toBe(0);
+		expect(
+			await run([
+				...generate,
+				'--swift-runtime',
+				'SharedRuntime',
+				'--swift-runtime-package',
+				'../shared-runtime',
+			]),
+		).toBe(0);
+		const sources = path.join('ios', 'Sources', 'HarperModels');
+		expect(fs.readFileSync(path.join(directory, sources, 'Models.swift'), 'utf8')).toContain(
+			'\nimport SharedRuntime\n',
+		);
+		expect(stderr.join('')).toContain(
+			`warning: ${path.join(sources, 'HarperRuntime.swift')} is no longer generated; delete it`,
+		);
+		expect(stderr.join('')).toContain('does not depend on "SharedRuntime"');
+	});
+
 	it('narrows the packages to a client contract and records it in their manifests', async () => {
 		writeIR('ir.json');
 		fs.writeFileSync(

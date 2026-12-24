@@ -43,6 +43,8 @@ let file = try! Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
 check(Data(HarperSchema.manifest.utf8) == file, "the manifest's text is the file's")
 let manifest = try! JSONSerialization.jsonObject(with: file) as! [String: Any]
 check(manifest["hash"] as? String == HarperSchema.manifestHash, "the manifest's hash")
+let app: any HarperAppSchema.Type = HarperSchema.self
+check(app.manifest == HarperSchema.manifest && app.tables == HarperSchema.tables, "the schema as one value")
 
 if failures.isEmpty {
 	print("PASS \(checks)")

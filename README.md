@@ -230,7 +230,8 @@ can write, each read field with its IR type; and the [sync profile functions](#s
 client calls (`functions`, sorted). Its `hash` is exposed as `HarperSchema.manifestHash` (Swift) and
 `HarperSchema.MANIFEST_HASH` (Kotlin), so the app can tell the server exactly which fields and
 functions it depends on. In Swift, `HarperSchema.manifest` is the file's text, so an app that sends its
-manifest doesn't have to bundle the file.
+manifest doesn't have to bundle the file, and `HarperSchema` conforms to `HarperAppSchema`, so an app can
+pass a library its tables, sync profiles and manifest as one value.
 
 Without a contract file the client depends on every field of every generated table, resolved into
 an explicit list when it is generated: a field the server adds later is not part of a build already

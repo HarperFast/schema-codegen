@@ -606,7 +606,7 @@ function schemaSource(ir, manifestHash, manifestText) {
 	);
 	let source = 'import Foundation\n\n';
 	source += '/// The schema these models were generated from.\n';
-	source += 'public enum HarperSchema {\n';
+	source += 'public enum HarperSchema: HarperAppSchema {\n';
 	source += `\tpublic static let irVersion = ${ir.irVersion}\n`;
 	source += `\t/// The wire and storage contract hash of every table below.\n`;
 	source += `\tpublic static let hash = ${swiftString(ir.schemaHash)}\n`;

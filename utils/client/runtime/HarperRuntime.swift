@@ -590,3 +590,11 @@ public struct HarperSyncProfile: Sendable, Hashable {
 		self.tables = tables
 	}
 }
+
+/// What the generated `HarperSchema` offers, for a library that takes an app's schema as one value.
+public protocol HarperAppSchema {
+	static var tables: [HarperTableSchema] { get }
+	static var profiles: [HarperSyncProfile] { get }
+	static var manifestHash: String { get }
+	static var manifest: String { get }
+}

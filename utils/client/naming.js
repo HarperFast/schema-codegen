@@ -152,6 +152,7 @@ const KOTLIN_SOFT_KEYWORDS = new Set([
 /** Names the generated runtime and emitted code declare at the top level of the package. */
 const RUNTIME_TYPE_NAMES = [
 	'HarperAffinity',
+	'HarperAppSchema',
 	'HarperBigInt',
 	'HarperBox',
 	'HarperColumn',

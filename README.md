@@ -189,8 +189,8 @@ func == <Table, Value: Equatable>(
 let open: Condition<Order> = Order.fields.status == "open"
 ```
 
-A misspelled attribute, a value of another type, or `nil` for a required attribute then doesn't compile,
-and a deprecated attribute's field warns. Every stored attribute has a field, indexed or not;
+A misspelled attribute, a value of another type, or `nil` for a property that isn't optional then doesn't
+compile, and a deprecated attribute's field warns. Every stored attribute has a field, indexed or not;
 `Order.schema.columns` says which are indexed, for a search on the server.
 
 How Harper types map, and why, is recorded in [docs/design/client-codegen.md](docs/design/client-codegen.md):

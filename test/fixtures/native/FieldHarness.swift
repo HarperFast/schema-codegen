@@ -36,6 +36,8 @@ check(coverage_Customer.condition { $0.visits == 3 } == ["visits": .int(3)], "a 
 check(coverage_Customer.fields.tree.name == "tree" && coverage_Attachment.fields.file.name == "file", "nested and Blob attributes have fields")
 check(Weird.fields.firstName_2.name == "first-name" && Weird.fields.`default`.name == "default" && Weird.fields.o_conn_or__x.name == "o\"conn\\or $x", "fields take the model's property names and keep the attribute's own")
 check(Record.condition { $0.fields == "x" } == ["fields": .string("x")] && Record.fields.Field_2.name == "Field" && Record.fields.HarperTable_2.name == "HarperTable", "attributes named like the generated API")
+let layout: Fields<Record>.Field<HarperModels.Fields?> = Record.fields.layout
+check(layout.name == "layout", "a nested type called Fields is the schema's, not the runtime's")
 
 let file = try! Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
 check(Data(HarperSchema.manifest.utf8) == file, "the manifest's text is the file's")

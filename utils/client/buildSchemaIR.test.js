@@ -281,7 +281,13 @@ describe('buildSchemaIR', () => {
 				kind: 'object',
 				type: 'Address',
 			});
-			expect(ir.types.map((type) => type.name)).toEqual(['Address', 'Geo', 'Node', 'PurchaseLine']);
+			expect(ir.types.map((type) => type.name)).toEqual([
+				'Address',
+				'Fields',
+				'Geo',
+				'Node',
+				'PurchaseLine',
+			]);
 			const address = /** @type {import('./irTypes.js').IRObjectType} */ (
 				ir.types.find((type) => type.name === 'Address')
 			);

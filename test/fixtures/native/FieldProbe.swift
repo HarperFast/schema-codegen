@@ -10,7 +10,7 @@ func query<Table: HarperRecord>(_ table: Table.Type, _ build: (Fields<Table>) ->
 
 func fieldProbe() {
 	query(Order.self) { equals($0.statsu, "open") } // error: has no member 'statsu'
-	query(Order.self) { equals($0.purchases, []) } // error: has no member 'purchases'
+	query(coverage_Customer.self) { equals($0.purchases, []) } // error: has no member 'purchases'
 	query(Order.self) { equals($0.amount, "open") } // error: cannot convert
 	query(Order.self) { equals($0.id, nil) } // error: 'nil' is not compatible
 	query(Order.self) { equals($0.price, 1) } // error: be equivalent

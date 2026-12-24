@@ -249,6 +249,7 @@ describe.runIf(swift)('generated Swift for a narrowed client with deprecated att
 		expect(warnings.filter((line) => !line.includes('DeprecationProbe.swift'))).toEqual([]);
 		for (const message of DEPRECATION_WARNINGS) expect(checked.stderr).toContain(message);
 		expect(checked.stderr).toMatch(/'default' is deprecated/);
+		expect(checked.stderr).toContain('read _version instead');
 	}, 600_000);
 });
 

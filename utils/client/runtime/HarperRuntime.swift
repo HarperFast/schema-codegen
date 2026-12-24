@@ -528,17 +528,15 @@ extension HarperRecord {
 }
 
 extension HarperTableSchema {
-	/// The stored attributes of the model `HarperTable`, as properties the generated code adds.
+	/// Generated code adds a property for each of the model's stored attributes.
 	public struct Fields<HarperTable: HarperRecord>: Sendable {
-		public init() {}
-
-		/// An attribute's name, with the type its values have when read. Being readable doesn't make
-		/// it searchable on the server: see `HarperColumn.indexed`.
+		/// An attribute that can be read, which doesn't make it searchable on the server: see
+		/// `HarperColumn.indexed`.
 		public struct Field<Value: HarperValueConvertible>: Sendable, Hashable {
 			public let name: String
 
-			/// For generated code: nothing checks a field made by hand against the schema.
-			public init(_ name: String) {
+			/// For generated code, which knows the schema: nothing here checks the name or the type.
+			public init(unchecked name: String) {
 				self.name = name
 			}
 		}

@@ -491,9 +491,8 @@ function tableModel(table, context) {
 }
 
 /**
- * The model's `HarperTableSchema.Fields` properties, named and typed as the model's own. They need
- * no new name in the model or at the top level, where one could already be a table's or an
- * attribute's: `HarperTableSchema`, `HarperTable` and `Field` are all reserved.
+ * The names this puts in scope (`HarperTableSchema`, `HarperTable`, `Field`) must be reserved: a
+ * table or type with one of them would be read as the runtime's.
  * @param {string} typeName
  * @param {SwiftProperty[]} record
  * @returns {string}
@@ -502,7 +501,7 @@ function fieldsExtension(typeName, record) {
 	let source = `\nextension HarperTableSchema.Fields where HarperTable == ${typeName} {\n`;
 	for (const property of record) {
 		if (property.deprecated) source += `\t${availability(property.deprecated)}\n`;
-		source += `\tpublic var ${property.name}: Field<${property.type}> { Field(${swiftString(property.raw)}) }\n`;
+		source += `\tpublic var ${property.name}: Field<${property.type}> { Field(unchecked: ${swiftString(property.raw)}) }\n`;
 	}
 	return `${source}}\n`;
 }

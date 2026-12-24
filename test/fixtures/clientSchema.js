@@ -188,6 +188,7 @@ export function adversarialTables() {
 				{ name: 'Field', type: 'Int' },
 				{ name: 'schema', type: 'String' },
 				{ name: 'HarperTable', type: 'String' },
+				{ name: 'layout', type: 'Fields' },
 			],
 		},
 	];
@@ -235,6 +236,7 @@ export function coverageTypes() {
 				],
 			},
 		],
+		['Fields', { attributes: [{ name: 'count', type: 'Int' }] }],
 		['Customer', { table: 'Customer', database: 'coverage', attributes: [] }],
 		['Purchase', { table: 'Purchase', database: 'coverage', attributes: [] }],
 	]);

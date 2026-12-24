@@ -527,6 +527,28 @@ extension HarperRecord {
 	public var harperValue: HarperValue { .object(encodeRow()) }
 }
 
+extension HarperTableSchema {
+	/// The stored attributes of the model `HarperTable`, as properties the generated code adds.
+	public struct Fields<HarperTable: HarperRecord>: Sendable {
+		public init() {}
+
+		/// An attribute's name, with the type its values have when read. Being readable doesn't make
+		/// it searchable on the server: see `HarperColumn.indexed`.
+		public struct Field<Value: HarperValueConvertible>: Sendable, Hashable {
+			public let name: String
+
+			/// For generated code: nothing checks a field made by hand against the schema.
+			public init(_ name: String) {
+				self.name = name
+			}
+		}
+	}
+}
+
+extension HarperRecord {
+	public static var fields: HarperTableSchema.Fields<Self> { HarperTableSchema.Fields() }
+}
+
 /// A generated nested object type.
 public protocol HarperObject: HarperValueConvertible, Hashable {
 	init(row: HarperRow) throws

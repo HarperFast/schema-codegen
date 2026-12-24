@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
 	adversarialTables,
@@ -14,6 +15,7 @@ import {
 } from '../../test/fixtures/clientSchema.js';
 import { buildSchemaIR } from './buildSchemaIR.js';
 import { applyClientContract } from './clientContract.js';
+import { MANIFEST_FILE } from './contractManifest.js';
 import { emitKotlinModule } from './emitKotlin.js';
 import { emitSwiftPackage } from './emitSwift.js';
 
@@ -151,6 +153,65 @@ describe.runIf(swift)('generated Swift', () => {
 		const output = spawnSync(binary, { encoding: 'utf8' });
 		expect(output.stdout + output.stderr).toMatch(/^PASS \d+\n$/);
 		expect(output.status).toBe(0);
+	}, 600_000);
+});
+
+describe.runIf(swift)('generated Swift fields, from another module', () => {
+	it('name attributes, check values and carry the manifest, and refuse the wrong name, type or model', () => {
+		const directory = path.join(workspace, 'swift-fields');
+		// Text that Swift would read as an escape, an interpolation or the end of a literal.
+		const contract = { app: 'com.example.shop', build: '1.4 "beta" \\(x) \\#(y) \u2028' };
+		write(emitSwiftPackage(ir, { contract }), directory);
+		const sources = path.join(directory, 'Sources', 'HarperModels');
+		execFileSync(
+			'xcrun',
+			[
+				'swiftc',
+				'-swift-version',
+				'5',
+				'-warnings-as-errors',
+				'-parse-as-library',
+				'-module-name',
+				'HarperModels',
+				'-emit-library',
+				'-emit-module',
+				'-emit-module-path',
+				path.join(directory, 'HarperModels.swiftmodule'),
+				'-o',
+				path.join(directory, 'libHarperModels.dylib'),
+				...fs.readdirSync(sources).map((name) => path.join(sources, name)),
+			],
+			{ encoding: 'utf8', stdio: 'pipe' },
+		);
+		const client = ['-swift-version', '6', '-I', directory];
+		const binary = path.join(directory, 'client');
+		const harness = fileURLToPath(new URL('FieldHarness.swift', harnesses));
+		const link = ['-L', directory, '-lHarperModels', '-Xlinker', '-rpath', '-Xlinker', directory];
+		execFileSync(
+			'xcrun',
+			['swiftc', ...client, '-warnings-as-errors', '-o', binary, harness, ...link],
+			{ encoding: 'utf8', stdio: 'pipe' },
+		);
+		const output = spawnSync(binary, [path.join(directory, MANIFEST_FILE)], { encoding: 'utf8' });
+		expect(output.stdout + output.stderr).toMatch(/^PASS \d+\n$/);
+		expect(output.status).toBe(0);
+
+		const probe = fileURLToPath(new URL('FieldProbe.swift', harnesses));
+		const refused = spawnSync(
+			'xcrun',
+			['swiftc', ...client, '-parse-as-library', '-typecheck', probe],
+			{ encoding: 'utf8' },
+		);
+		expect(refused.status).not.toBe(0);
+		const errors = refused.stderr.split('\n').filter((line) => /^\S.*: error: /.test(line));
+		fs.readFileSync(probe, 'utf8')
+			.split('\n')
+			.forEach((line, index) => {
+				const expected = line.split('// error: ')[1];
+				const found = errors.filter((error) => error.includes(`FieldProbe.swift:${index + 1}:`));
+				if (expected) expect(found.join('\n')).toContain(expected);
+				else expect(found).toEqual([]);
+			});
 	}, 600_000);
 });
 

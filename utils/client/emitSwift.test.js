@@ -109,6 +109,30 @@ describe('emitSwiftPackage', () => {
 		}
 	});
 
+	it('gives every stored attribute a typed field, named like its property', () => {
+		const fields = (/** @type {string} */ typeName) =>
+			models
+				.split(`\nextension HarperTableSchema.Fields where HarperTable == ${typeName} {\n`)[1]
+				.split('\n}\n')[0];
+		expect(fields('Order')).toBe(
+			[
+				'\tpublic var id: Field<String> { Field("id") }',
+				'\tpublic var customerId: Field<String?> { Field("customerId") }',
+				'\tpublic var status: Field<String?> { Field("status") }',
+				'\tpublic var amount: Field<Double?> { Field("amount") }',
+				'\tpublic var points: Field<Double?> { Field("points") }',
+			].join('\n'),
+		);
+		expect(fields('Weird')).toContain('public var `default`: Field<String?> { Field("default") }');
+		expect(fields('Weird')).toContain(
+			'public var firstName_2: Field<String?> { Field("first-name") }',
+		);
+		expect(fields('Weird')).toContain('{ Field("o\\"conn\\\\or $x") }');
+		expect(fields('coverage_Attachment')).toContain('public var file: Field<HarperValue?>');
+		expect(fields('coverage_Customer')).not.toContain('purchases');
+		expect(fields('SkuItem')).not.toContain('public var id:');
+	});
+
 	it('leaves the overflow bag off sealed tables', () => {
 		expect(struct('coverage_Purchase')).not.toContain('_extra');
 	});
@@ -209,6 +233,9 @@ describe('emitSwiftPackage', () => {
 		expect(manifest.tables.map((/** @type {any} */ table) => table.name)).toEqual(['Product']);
 		const schema = emitted.find((file) => file.path.endsWith('HarperSchema.swift'))?.content;
 		expect(schema).toContain(`public static let manifestHash = "${manifest.hash}"`);
+		expect(schema).toContain(
+			`public static let manifest = "{\\n\\t\\"manifestVersion\\": 1,\\n\\t\\"hash\\": \\"${manifest.hash}\\",`,
+		);
 		expect(schema).toContain(`public static let hash = "${client.ir.schemaHash}"`);
 	});
 
@@ -257,6 +284,9 @@ describe('emitSwiftPackage', () => {
 		);
 		expect(deprecated).toContain('if let value = self._name { row["name"] = value.harperValue }');
 		expect(deprecated).not.toMatch(/self\.name\b/);
+		expect(deprecated).toContain(
+			'\t@available(*, deprecated, message: "no longer used")\n\tpublic var legacyCode: Field<String?> { Field("legacyCode") }\n',
+		);
 		// Insert and patch bodies, the patch's clear field, and nested types.
 		expect(deprecated).toMatch(
 			/public struct New: HarperWritable \{[\s\S]*@available\(\*, deprecated, message: "no longer used"\)\n\t\tpublic var legacyCode: String\? \{/,

@@ -170,6 +170,29 @@ val order = Order.decode(row, version)
 val patch = Order.Patch(status = "closed", clear = setOf(Order.Patch.Field.amount)).encodeRow()
 ```
 
+In Swift, `Order.fields` has a typed field for each stored attribute, for code that builds queries: its
+name in Harper, with the model and the type its values have when read. Codegen supplies the fields, not
+the queries. A `==` for a query library of your own could be:
+
+```swift
+struct Condition<Table: HarperRecord> {
+	let attribute: String
+	let value: HarperValue
+}
+
+func == <Table, Value: Equatable>(
+	field: HarperTableSchema.Fields<Table>.Field<Value>, value: Value
+) -> Condition<Table> {
+	Condition(attribute: field.name, value: value.harperValue)
+}
+
+let open: Condition<Order> = Order.fields.status == "open"
+```
+
+A misspelled attribute, a value of another type, or `nil` for a required attribute then doesn't compile,
+and a deprecated attribute's field warns. Every stored attribute has a field, indexed or not;
+`Order.schema.columns` says which are indexed, for a search on the server.
+
 How Harper types map, and why, is recorded in [docs/design/client-codegen.md](docs/design/client-codegen.md):
 
 | Harper         | Swift                     | Kotlin                    |
@@ -206,7 +229,8 @@ table, the fields the client reads, the fields it can filter and sort on (indexe
 can write, each read field with its IR type; and the [sync profile functions](#sync-profiles) the
 client calls (`functions`, sorted). Its `hash` is exposed as `HarperSchema.manifestHash` (Swift) and
 `HarperSchema.MANIFEST_HASH` (Kotlin), so the app can tell the server exactly which fields and
-functions it depends on.
+functions it depends on. In Swift, `HarperSchema.manifest` is the file's text, so an app that sends its
+manifest doesn't have to bundle the file.
 
 Without a contract file the client depends on every field of every generated table, resolved into
 an explicit list when it is generated: a field the server adds later is not part of a build already

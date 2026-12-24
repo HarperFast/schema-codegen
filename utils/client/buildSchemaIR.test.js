@@ -59,6 +59,7 @@ describe('buildSchemaIR', () => {
 			'data.OnlyId',
 			'data.Order',
 			'data.Product',
+			'data.Records',
 			'data.Report',
 			'data.SkuItems',
 			'data.Weird',

@@ -330,7 +330,10 @@ describe('applyClientContract', () => {
 			const swift =
 				emitSwiftPackage(narrowed).find((file) => file.path.endsWith('Models.swift'))?.content ??
 				'';
-			const order = swift.slice(swift.indexOf('public struct Order: '));
+			const order = swift.slice(
+				swift.indexOf('public struct Order: '),
+				swift.indexOf('\nextension HarperTableSchema.Fields where HarperTable == Order '),
+			);
 			expect(order).toContain(
 				'throw HarperEncodingError.replacementUnsupported(type: "Order", attribute: "product")',
 			);

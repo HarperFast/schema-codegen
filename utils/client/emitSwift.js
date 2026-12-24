@@ -1,5 +1,4 @@
 /** @import { IRAttribute, IRDeprecation, IRNestedAttribute, IRObjectType, IRProfile, IRTable, IRType, SchemaIR } from './irTypes.js' */
-/** @import { ContractManifest } from './contractManifest.js' */
 import { deprecationText } from '../deprecation.js';
 import {
 	buildContractManifest,
@@ -104,9 +103,10 @@ export function emitSwiftPackage(ir, { module = 'HarperModels', contract = {} } 
 	const header = generatedHeader(ir);
 	const sources = `Sources/${module}`;
 	const manifest = buildContractManifest(ir, { ...contract, platform: 'swift' });
+	const manifestText = serializeContractManifest(manifest);
 	return [
 		{ path: 'Package.swift', content: packageManifest(module), scaffold: true },
-		{ path: MANIFEST_FILE, content: serializeContractManifest(manifest), scaffold: false },
+		{ path: MANIFEST_FILE, content: manifestText, scaffold: false },
 		{
 			path: `${sources}/HarperRuntime.swift`,
 			content: header + readRuntimeSource('HarperRuntime.swift'),
@@ -114,7 +114,7 @@ export function emitSwiftPackage(ir, { module = 'HarperModels', contract = {} } 
 		},
 		{
 			path: `${sources}/HarperSchema.swift`,
-			content: header + schemaSource(ir, manifest),
+			content: header + schemaSource(ir, manifest.hash, manifestText),
 			scaffold: false,
 		},
 		{
@@ -487,7 +487,23 @@ function tableModel(table, context) {
 		source += '\t\t\treturn row\n\t\t}\n\t}\n';
 	}
 	source += '}\n';
-	return source;
+	return source + fieldsExtension(typeName, record);
+}
+
+/**
+ * The names this puts in scope (`HarperTableSchema`, `HarperTable`, `Field`) must be reserved: a
+ * table or type with one of them would be read as the runtime's.
+ * @param {string} typeName
+ * @param {SwiftProperty[]} record
+ * @returns {string}
+ */
+function fieldsExtension(typeName, record) {
+	let source = `\nextension HarperTableSchema.Fields where HarperTable == ${typeName} {\n`;
+	for (const property of record) {
+		if (property.deprecated) source += `\t${availability(property.deprecated)}\n`;
+		source += `\tpublic var ${property.name}: Field<${property.type}> { Field(unchecked: ${swiftString(property.raw)}) }\n`;
+	}
+	return `${source}}\n`;
 }
 
 /**
@@ -574,10 +590,11 @@ function tableSchemaLiteral(table) {
 
 /**
  * @param {SchemaIR} ir
- * @param {ContractManifest} manifest
+ * @param {string} manifestHash
+ * @param {string} manifestText
  * @returns {string}
  */
-function schemaSource(ir, manifest) {
+function schemaSource(ir, manifestHash, manifestText) {
 	const profileNames = allocateMemberNames(
 		ir.profiles.map((profile) => profile.name),
 		[...PROFILE_RESERVED, ...reservedProfileNames(ir)],
@@ -594,7 +611,9 @@ function schemaSource(ir, manifest) {
 	source += `\t/// The wire and storage contract hash of every table below.\n`;
 	source += `\tpublic static let hash = ${swiftString(ir.schemaHash)}\n`;
 	source += `\t/// The hash of this client's contract manifest (\`${MANIFEST_FILE}\`): the fields it reads, filters on and writes.\n`;
-	source += `\tpublic static let manifestHash = ${swiftString(manifest.hash)}\n`;
+	source += `\tpublic static let manifestHash = ${swiftString(manifestHash)}\n`;
+	source += `\t/// The text of \`${MANIFEST_FILE}\`.\n`;
+	source += `\tpublic static let manifest = ${swiftString(manifestText)}\n`;
 	source += `\tpublic static let tables: [HarperTableSchema] = [${ir.tables.map((table) => `${table.typeName}.schema`).join(', ')}]\n`;
 	source += `\tpublic static let recordTypes: [any HarperRecord.Type] = [${ir.tables.map((table) => `${table.typeName}.self`).join(', ')}]\n`;
 	source += `\t/// The valid sync profiles from \`sync.yaml\`.\n`;

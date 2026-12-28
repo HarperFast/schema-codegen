@@ -70,6 +70,80 @@ describe('emitSwiftPackage', () => {
 		expect(() => emitSwiftPackage(ir, { module: 'Order' })).toThrow(/also a generated type name/);
 	});
 
+	it('imports the runtime from another module instead of generating it', () => {
+		const shared = emitSwiftPackage(ir, {
+			runtime: { module: 'SharedRuntime', package: '../shared-runtime' },
+		});
+		const contentOf = (/** @type {typeof files} */ from, /** @type {string} */ name) =>
+			from.find((file) => file.path.endsWith(name))?.content;
+		expect(shared.map((file) => file.path)).toEqual([
+			'Package.swift',
+			'harper-contract-manifest.json',
+			'Sources/HarperModels/HarperSchema.swift',
+			'Sources/HarperModels/Models.swift',
+		]);
+		expect(contentOf(shared, '.json')).toBe(contentOf(files, '.json'));
+		for (const name of ['HarperSchema.swift', 'Models.swift']) {
+			expect(contentOf(shared, name)).toBe(
+				contentOf(files, name)?.replace(
+					'import Foundation\n',
+					'import Foundation\nimport SharedRuntime\n',
+				),
+			);
+		}
+		expect(contentOf(shared, 'Package.swift')).toContain(
+			'\tdependencies: [.package(path: "../shared-runtime")],\n\ttargets: [.target(name: "HarperModels", dependencies: [.product(name: "SharedRuntime", package: "shared-runtime")])]\n',
+		);
+	});
+
+	it.each([
+		['https://example.com/acme/runtime.git@1.2.0', 'https://example.com/acme/runtime.git', '1.2.0'],
+		[
+			'git@example.com:acme/runtime.git@2.0.0-beta.1',
+			'git@example.com:acme/runtime.git',
+			'2.0.0-beta.1',
+		],
+		['git@example.com:runtime@1.0.0', 'git@example.com:runtime', '1.0.0'],
+	])('depends on a runtime package by URL: %s', (location, url, version) => {
+		const [manifest] = emitSwiftPackage(ir, {
+			runtime: { module: 'SharedRuntime', package: location },
+		});
+		expect(manifest.content).toContain(`.package(url: "${url}", from: "${version}")`);
+		expect(manifest.content).toContain('.product(name: "SharedRuntime", package: "runtime")');
+	});
+
+	it('refuses a runtime it cannot depend on', () => {
+		const emit = (/** @type {import('./emitSwift.js').SwiftRuntime} */ runtime) => () =>
+			emitSwiftPackage(ir, { runtime });
+		for (const module of ['Not A Module', '', 'class', true]) {
+			expect(emit({ module: /** @type {any} */ (module), package: '../x' })).toThrow(
+				/swiftRuntime .* must be a Swift/,
+			);
+		}
+		expect(emit({ module: 'Order', package: '../x' })).toThrow(/also a generated type name/);
+		expect(emit({ module: 'HarperModels', package: '../x' })).toThrow(
+			/the module the models are generated into/,
+		);
+		const at = (/** @type {any} */ location) =>
+			emit({ module: 'SharedRuntime', package: location });
+		for (const location of [undefined, ' ', {}]) expect(at(location)).toThrow(/path or URL/);
+		for (const version of ['', '@1.2', '@1.2.0foo', '@1.2.0.4']) {
+			expect(at(`https://example.com/runtime.git${version}`)).toThrow(/needs a version/);
+		}
+		for (const location of ['..', '../.git', 'https://example.com/@1.2.0', 'ssh://host@1.2.0']) {
+			expect(at(location)).toThrow(/directory name|needs a version/);
+		}
+		for (const url of [
+			'https://user:s3cret@example.com/r.git',
+			'https://s3cret@example.com/r.git',
+		]) {
+			for (const location of [url, `${url}@1.2.0`]) {
+				expect(at(location)).toThrow(/holds credentials/);
+				expect(at(location)).not.toThrow(/s3cret/);
+			}
+		}
+	});
+
 	it('generates the spike model shape: typed columns, overflow bag and version', () => {
 		const product = struct('Product');
 		expect(product).toContain('public struct Product: HarperRecord, Identifiable {');

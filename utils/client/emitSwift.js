@@ -53,6 +53,9 @@ const COLUMN_TYPES = /** @type {Record<string, string>} */ ({
 const FIELD_CASE_RESERVED = ['rawValue', 'hashValue', 'init'];
 const PROFILE_RESERVED = ['Direction', 'Type', 'Protocol', 'init', 'self', 'Self'];
 const MODULE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const PACKAGE_URL = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/]*|[^\s/@]+@[^\s/:]+:)/i;
+const URL_SECRET = /^https?:\/\/[^/]*@|^[a-z][a-z0-9+.-]*:\/\/[^/@]*:[^/@]*@/i;
+const PACKAGE_VERSION = /@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/;
 
 /**
  * @typedef {Object} EmittedFile
@@ -71,6 +74,14 @@ const MODULE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  */
 
 /**
+ * A Swift module that already holds the runtime types.
+ * @typedef {Object} SwiftRuntime
+ * @property {string} module also the name of the package product that has it
+ * @property {string} package a path from the generated package's directory, or a git URL ending in
+ *   `@<version>`
+ */
+
+/**
  * @typedef {Object} SwiftContext
  * @property {Map<string, IRObjectType>} typesByName
  * @property {Map<string, IRTable>} tablesByKey
@@ -81,20 +92,13 @@ const MODULE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * Renders a Swift package (package manifest, runtime, schema, models and the client's contract
  * manifest) from a schema IR.
  * @param {SchemaIR} ir the IR to generate, narrowed by the client's contract when it has one
- * @param {{ module?: string, contract?: ContractOptions }} [options]
+ * @param {{ module?: string, runtime?: SwiftRuntime, contract?: ContractOptions }} [options]
  * @returns {EmittedFile[]}
  */
-export function emitSwiftPackage(ir, { module = 'HarperModels', contract = {} } = {}) {
+export function emitSwiftPackage(ir, { module = 'HarperModels', runtime, contract = {} } = {}) {
 	assertSchemaIR(ir);
-	if (!MODULE_NAME.test(module)) {
-		throw new Error(`swiftModule "${module}" must be a Swift identifier`);
-	}
-	const clash = [...ir.tables, ...ir.types].find((entry) => entry.typeName === module);
-	if (clash) {
-		throw new Error(
-			`swiftModule "${module}" is also a generated type name; choose a different module name`,
-		);
-	}
+	assertModuleName(ir, 'swiftModule', module);
+	const dependency = runtime && runtimeDependency(ir, module, runtime);
 	/** @type {SwiftContext} */
 	const context = {
 		typesByName: new Map(ir.types.map((type) => [type.name, type])),
@@ -102,42 +106,110 @@ export function emitSwiftPackage(ir, { module = 'HarperModels', contract = {} } 
 		boxedEdges: recursiveValueEdges(ir),
 	};
 	const header = generatedHeader(ir);
+	const imports = `import Foundation\n${runtime ? `import ${runtime.module}\n` : ''}`;
 	const sources = `Sources/${module}`;
 	const manifest = buildContractManifest(ir, { ...contract, platform: 'swift' });
 	return [
-		{ path: 'Package.swift', content: packageManifest(module), scaffold: true },
+		{ path: 'Package.swift', content: packageManifest(module, dependency), scaffold: true },
 		{ path: MANIFEST_FILE, content: serializeContractManifest(manifest), scaffold: false },
-		{
-			path: `${sources}/HarperRuntime.swift`,
-			content: header + readRuntimeSource('HarperRuntime.swift'),
-			scaffold: false,
-		},
+		...(runtime
+			? []
+			: [
+					{
+						path: `${sources}/HarperRuntime.swift`,
+						content: header + readRuntimeSource('HarperRuntime.swift'),
+						scaffold: false,
+					},
+				]),
 		{
 			path: `${sources}/HarperSchema.swift`,
-			content: header + schemaSource(ir, manifest),
+			content: header + imports + schemaSource(ir, manifest),
 			scaffold: false,
 		},
 		{
 			path: `${sources}/Models.swift`,
-			content: header + modelsSource(ir, context),
+			content: header + imports + modelsSource(ir, context),
 			scaffold: false,
 		},
 	];
 }
 
 /**
+ * @param {SchemaIR} ir
+ * @param {string} option
  * @param {string} module
+ */
+function assertModuleName(ir, option, module) {
+	if (!MODULE_NAME.test(module)) {
+		throw new Error(`${option} "${module}" must be a Swift identifier`);
+	}
+	if ([...ir.tables, ...ir.types].some((entry) => entry.typeName === module)) {
+		throw new Error(
+			`${option} "${module}" is also a generated type name; choose a different module name`,
+		);
+	}
+}
+
+/**
+ * @typedef {Object} SwiftDependency
+ * @property {string} declaration the package's entry in `dependencies`
+ * @property {string} product the target's dependency on the module
+ */
+
+/**
+ * @param {SchemaIR} ir
+ * @param {string} module
+ * @param {SwiftRuntime} runtime
+ * @returns {SwiftDependency}
+ */
+function runtimeDependency(ir, module, runtime) {
+	const { module: name, package: location } = runtime;
+	if (typeof name !== 'string' || escapeSwiftIdentifier(name) !== name) {
+		throw new Error(`swiftRuntime "${name}" must be a Swift module name`);
+	}
+	assertModuleName(ir, 'swiftRuntime', name);
+	if (name === module) {
+		throw new Error(`swiftRuntime "${module}" is the module the models are generated into`);
+	}
+	if (typeof location !== 'string' || !location.trim()) {
+		throw new Error('swiftRuntimePackage must be the path or URL of a Swift package');
+	}
+	if (URL_SECRET.test(location)) {
+		throw new Error('swiftRuntimePackage holds credentials, which Package.swift would keep');
+	}
+	const isUrl = PACKAGE_URL.test(location);
+	const version = isUrl ? PACKAGE_VERSION.exec(location) : null;
+	if (isUrl && !version) {
+		throw new Error(`swiftRuntimePackage "${location}" needs a version, as in "<url>@1.2.0"`);
+	}
+	const source = version ? location.slice(0, version.index) : location;
+	const identity = /([^/\\]+?)(?:\.git)?[/\\]*$/.exec(source.replace(PACKAGE_URL, ''))?.[1];
+	if (!identity || /^\.+(?:git)?$/.test(identity)) {
+		throw new Error(`swiftRuntimePackage "${location}" must end in the package's directory name`);
+	}
+	return {
+		declaration: version
+			? `.package(url: ${swiftString(source)}, from: ${swiftString(version[1])})`
+			: `.package(path: ${swiftString(source)})`,
+		product: `.product(name: ${swiftString(name)}, package: ${swiftString(identity)})`,
+	};
+}
+
+/**
+ * @param {string} module
+ * @param {SwiftDependency} [dependency]
  * @returns {string}
  */
-function packageManifest(module) {
+function packageManifest(module, dependency) {
+	const name = swiftString(module);
 	return `// swift-tools-version:5.9
 import PackageDescription
 
 let package = Package(
-	name: ${swiftString(module)},
-	platforms: [.iOS(.v13), .macOS(.v10_15), .tvOS(.v13), .watchOS(.v6)],
-	products: [.library(name: ${swiftString(module)}, targets: [${swiftString(module)}])],
-	targets: [.target(name: ${swiftString(module)})]
+	name: ${name},
+${dependency ? '\t// The runtime package may need newer versions than these: raise them to match it.\n' : ''}	platforms: [.iOS(.v13), .macOS(.v10_15), .tvOS(.v13), .watchOS(.v6)],
+	products: [.library(name: ${name}, targets: [${name}])],
+${dependency ? `\tdependencies: [${dependency.declaration}],\n` : ''}	targets: [.target(name: ${name}${dependency ? `, dependencies: [${dependency.product}]` : ''})]
 )
 `;
 }
@@ -314,7 +386,7 @@ function encodeAssignments(properties, indent) {
  * @returns {string}
  */
 function modelsSource(ir, context) {
-	let source = 'import Foundation\n';
+	let source = '';
 	for (const table of ir.tables) source += `\n${tableModel(table, context)}`;
 	for (const type of ir.types) source += `\n${objectModel(type, context)}`;
 	return source;
@@ -587,8 +659,7 @@ function schemaSource(ir, manifest) {
 	const tablesByKey = new Map(
 		ir.tables.map((table) => [`${table.database}\u0000${table.name}`, table]),
 	);
-	let source = 'import Foundation\n\n';
-	source += '/// The schema these models were generated from.\n';
+	let source = '\n/// The schema these models were generated from.\n';
 	source += 'public enum HarperSchema {\n';
 	source += `\tpublic static let irVersion = ${ir.irVersion}\n`;
 	source += `\t/// The wire and storage contract hash of every table below.\n`;

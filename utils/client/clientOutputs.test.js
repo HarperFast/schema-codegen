@@ -36,6 +36,30 @@ describe('client outputs', () => {
 		kotlinPackage: 'com.example.models',
 	});
 
+	it('leaves the runtime out of the Swift package when another module has it', () => {
+		const swiftRuntime = 'SharedRuntime';
+		const outputs = renderClientOutputs(ir, {
+			...options(),
+			swiftRuntime,
+			swiftRuntimePackage: '../shared-runtime',
+		});
+		expect(outputs.filter((output) => output.target === 'swift')).toHaveLength(4);
+		expect(outputs.filter((output) => output.target === 'kotlin')).toHaveLength(5);
+		expect(() => renderClientOutputs(ir, { ...options(), swiftRuntime })).toThrow(
+			/needs swiftRuntimePackage/,
+		);
+		expect(() =>
+			renderClientOutputs(ir, {
+				...options(),
+				swiftRuntime: '',
+				swiftRuntimePackage: '../shared-runtime',
+			}),
+		).toThrow(/must be a Swift/);
+		expect(() =>
+			renderClientOutputs(ir, { ...options(), swiftRuntimePackage: '../shared-runtime' }),
+		).toThrow(/needs swiftRuntime:/);
+	});
+
 	it('renders the requested outputs with the IR file last, writing nothing', () => {
 		const outputs = renderClientOutputs(ir, options());
 		expect(outputs.at(-1)).toEqual({

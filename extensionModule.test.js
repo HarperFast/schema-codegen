@@ -48,6 +48,8 @@ describe('handleApplication', () => {
 			schemaTypes: 'types.ts',
 			swift: 'ios/HarperModels',
 			swiftModule: 'Demo',
+			swiftRuntime: 'Runtime',
+			swiftRuntimePackage: '../Runtime',
 		});
 		await handleApplication(/** @type {any} */ (scope));
 		await vi.advanceTimersByTimeAsync(4_999);
@@ -58,7 +60,13 @@ describe('handleApplication', () => {
 		expect(schemaTypes).toBe('types.ts');
 		expect(options).toMatchObject({
 			baseDirectory: '/apps/demo',
-			client: { swift: 'ios/HarperModels', swiftModule: 'Demo', types: scope.resources.allTypes },
+			client: {
+				swift: 'ios/HarperModels',
+				swiftModule: 'Demo',
+				swiftRuntime: 'Runtime',
+				swiftRuntimePackage: '../Runtime',
+				types: scope.resources.allTypes,
+			},
 		});
 	});
 

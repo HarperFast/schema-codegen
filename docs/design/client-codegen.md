@@ -297,6 +297,14 @@ Per table (Swift `struct` / Kotlin `data class`), named `typeName`:
   generated types are never named inside member bodies (Kotlin reaches their converters through
   file-level values), so adding a table never renames an existing property. The raw attribute
   name is always what goes on the row;
+- Swift: a typed field per stored attribute, for query builders: `Order.fields.status` is a
+  `HarperTableSchema.Fields<Order>.Field<String?>`, holding the attribute's name. The value type is
+  the property's own, optional marker included. The fields are properties of an extension of one
+  runtime type, constrained to the model, so generic code gets from a model to its fields without a
+  requirement on `HarperRecord` that older generated models would lack. Every name involved was
+  already reserved (`HarperTableSchema`, `HarperTable`, `Field`), so no table or attribute is renamed.
+  The generic parameter must be a reserved name: in `extension Fields where X == Order`, a table whose
+  type is called `X` would mean the parameter, and its fields would appear on every model;
 - nested object types get the same treatment minus `_version`, `New` and `Patch`, and always keep
   `_extra` (nested sealing is not enforced server-side). A nested type reachable from itself by
   value (not through an array) cannot be a Swift struct; that edge is boxed in Swift as
@@ -504,7 +512,9 @@ shipped. The declaration is a **contract manifest**, emitted with every generate
   without changing the build.
 - **Publication.** A manifest is never written over a file at its path that does not parse as a
   generated manifest, so a contract kept in the package directory is safe.
-- **Manifest** (`harper-contract-manifest.json` at the package root; `buildContractManifest`):
+- **Manifest** (`harper-contract-manifest.json` at the package root; `buildContractManifest`). Swift
+  also has its text, as `HarperSchema.manifest`: one string goes to both, so they can't differ, and an
+  app can't be built without it. It carries `build`, so a new build id changes `HarperSchema.swift`:
 
 ```jsonc
 {
@@ -789,7 +799,10 @@ JavaScript + JSDoc convention stands.
 - Native tests (mandatory on the macOS CI job, skipped elsewhere): generated Swift compiled in
   Swift 5 and 6 language modes and Kotlin with `kotlinc`, each driven by a harness that decodes
   rows (JSON, Foundation/JVM maps), round-trips encode/decode, checks null states and extras, and
-  (Swift) writes and re-reads a SQLite replica built from the generated descriptors.
+  (Swift) writes and re-reads a SQLite replica built from the generated descriptors. A second Swift
+  client is compiled apart from the models, so it sees only their public API: it builds conditions
+  from the fields, compares the manifest's text with the file, and must fail to compile for a wrong
+  name, type or model.
 - End-to-end: the component in a hermetic `harper dev` instance writes the IR, Swift and Kotlin
   for the spike's schema, a coverage schema and a `defineTable` table; the spike's iOS app is
   switched to the generated package (models deleted, `SpikeStorage` driven by the generated

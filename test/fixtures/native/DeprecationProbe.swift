@@ -6,5 +6,6 @@ func deprecationProbe(_ listing: Listing, _ place: Place) -> [String?] {
 	var insert = Listing.New(default: 1)
 	insert.name = "x"
 	_ = listing.`default`
+	_ = Listing.fields.createdAt
 	return [listing.name, place.zip, listing.legacyCode]
 }
